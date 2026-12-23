@@ -378,6 +378,8 @@ class XianyuLive:
             if active:
                 active._auth_superseded = True
                 active.chat_ready = False
+            if (db_manager.get_token_recovery_budget(cookie_id) or {}).get("hold_reason") == "login_expired":
+                db_manager.clear_token_recovery_budget(cookie_id)
         return True
 
     @staticmethod
@@ -498,6 +500,8 @@ class XianyuLive:
     _initial_token_settle_deadlines = {}
     PLATFORM_PUNISH_MESSAGE = "账号被平台风控，自动恢复已停止。重复扫码无效，请等待平台冷却后再处理"
     TOKEN_RECOVERY_EXHAUSTED_MESSAGE = "Token自动恢复连续失败已达上限，已停止请求平台接口，需人工处理"
+    LOGIN_EXPIRED_MESSAGE = "登录已过期，已停止自动重试。请扫码重新登录"
+    LOGIN_EXPIRED_HOLD_SECONDS = 10 * 365 * 86400  # 等于一直停着，重新登录时由 authorize_chat_handoff 解除
 
     # 初始化鉴权失败熔断：区分于 WebSocket 建链失败，避免重连风暴
     _init_auth_failure_state = {}  # {cookie_id: {'count': int, 'window_started_at': float, 'last_failure_at': float, 'last_reason': str, 'circuit_until': float}}
@@ -721,6 +725,10 @@ class XianyuLive:
         attempt = int(budget.get("attempts") or 0) + 1
         punish = bool(terminal) or reason == "platform_punish" or self.response_is_platform_punish(reason)
         plan = self.plan_token_recovery_failure(attempt, terminal=punish)
+        # 登录过期重试没有用：隔 10 分钟再确认一次，仍过期就停到重新登录
+        login_expired = reason == "login_expired" and budget.get("hold_reason") == "login_expired"
+        if login_expired:
+            plan = self.plan_token_recovery_failure(attempt, terminal=True, hold_seconds=self.LOGIN_EXPIRED_HOLD_SECONDS)
         self._last_token_recovery_plan = plan
         hold_reason = "platform_punish" if punish else (reason or "token_probe_failed")
         try:
@@ -738,6 +746,10 @@ class XianyuLive:
                 self.last_token_refresh_status = "platform_risk_hold"
                 self.last_token_refresh_error_message = self.PLATFORM_PUNISH_MESSAGE
                 notification_type = "platform_risk_hold"
+            elif login_expired:
+                self.last_token_refresh_status = "token_recovery_manual_hold"
+                self.last_token_refresh_error_message = self.LOGIN_EXPIRED_MESSAGE
+                notification_type = "login_expired"
             else:
                 self.last_token_refresh_status = "token_recovery_manual_hold"
                 self.last_token_refresh_error_message = self.TOKEN_RECOVERY_EXHAUSTED_MESSAGE
@@ -10318,8 +10330,11 @@ class XianyuLive:
                                 # 标记已发送通知，避免重复通知
                                 notification_sent = True
                                 terminal = self.response_is_platform_punish(res_json)
+                                login_expired = 'FAIL_SYS_SESSION_EXPIRED' in res_json_str or 'Session过期' in res_json_str
                                 await self._record_token_probe_failure(
-                                    "platform_punish" if terminal else "session_expired_recovery_failed",
+                                    "platform_punish" if terminal
+                                    else "login_expired" if login_expired
+                                    else "session_expired_recovery_failed",
                                     terminal=terminal,
                                 )
                                 # 返回None，让调用者知道刷新失败
@@ -10871,7 +10886,6 @@ class XianyuLive:
             dict: {
                 'valid': bool,  # 总体是否有效
                 'confirm_api': bool,  # 确认发货API是否有效
-                'image_api': bool,  # 图片上传API是否有效
                 'details': str  # 详细信息
             }
         """
@@ -10881,7 +10895,6 @@ class XianyuLive:
             'valid': True,
             'confirm_api': None,
             'web_session_api': None,
-            'image_api': None,
             'details': [],
             'inconclusive': False,
             'relogin_recommended': True,
@@ -11039,134 +11052,12 @@ class XianyuLive:
                 result['relogin_recommended'] = False
             result['details'].append(f"网页登录态: 验证异常，结果不确定 - {error_str[:50]}")
 
-        # 3. 测试图片上传API - 创建测试图片并实际上传
-        try:
-            logger.info(f"【{self.cookie_id}】测试图片上传API（使用测试图片实际上传）...")
-            
-            # 创建一个最小的测试图片（1x1像素的PNG）
-            import tempfile
-            import os
-            from PIL import Image
-            
-            # 创建临时目录
-            temp_dir = tempfile.gettempdir()
-            test_image_path = os.path.join(temp_dir, f'cookie_test_{self.cookie_id}.png')
-            
-            try:
-                # 创建1x1像素的白色图片
-                img = Image.new('RGB', (1, 1), color='white')
-                img.save(test_image_path, 'PNG')
-                logger.info(f"【{self.cookie_id}】已创建测试图片: {test_image_path}")
-                
-                # 创建图片上传实例
-                from utils.image_uploader import ImageUploader
-                uploader = ImageUploader(cookies_str=self.cookies_str)
-                
-                # 创建session
-                await uploader.create_session()
-                
-                try:
-                    upload_result = None
-                    error_type = None
-                    error_message = None
-
-                    for attempt in range(2):
-                        upload_result = await uploader.upload_image(test_image_path)
-                        if upload_result:
-                            break
-
-                        error_type = getattr(uploader, 'last_error_type', None)
-                        error_message = getattr(uploader, 'last_error_message', None) or "未知原因"
-                        is_retryable_auth = error_type == 'auth' and error_message == '返回登录页面' and result['web_session_api'] is not False
-                        if attempt == 0 and is_retryable_auth:
-                            logger.warning(
-                                f"【{self.cookie_id}】图片上传校验首次返回登录页，但网页登录态仍可访问，1.5秒后重试一次"
-                            )
-                            await asyncio.sleep(1.5)
-                            continue
-                        break
-                finally:
-                    # 确保关闭session
-                    await uploader.close_session()
-                
-                # 分析上传结果
-                if upload_result:
-                    # 上传成功，Cookie有效
-                    logger.info(f"【{self.cookie_id}】✅ 图片上传API验证通过: 上传成功 ({upload_result[:50]}...)")
-                    result['image_api'] = True
-                    result['details'].append("图片上传API: 通过验证")
-                else:
-                    error_type = getattr(uploader, 'last_error_type', None)
-                    error_message = getattr(uploader, 'last_error_message', None) or "未知原因"
-                    if error_type == 'network':
-                        logger.warning(f"【{self.cookie_id}】⚠️ 图片上传API验证遇到网络异常，不判定为Cookie失效: {error_message}")
-                        result['image_api'] = None
-                        result['inconclusive'] = True
-                        if result['valid']:
-                            result['relogin_recommended'] = False
-                        result['details'].append(f"图片上传API: 网络异常，结果不确定 ({error_message[:50]})")
-                    elif error_type == 'http' and getattr(uploader, 'last_http_status', None) and uploader.last_http_status >= 500:
-                        logger.warning(f"【{self.cookie_id}】⚠️ 图片上传API返回服务端异常，不判定为Cookie失效: HTTP {uploader.last_http_status}")
-                        result['image_api'] = None
-                        result['inconclusive'] = True
-                        if result['valid']:
-                            result['relogin_recommended'] = False
-                        result['details'].append(f"图片上传API: 服务端异常，结果不确定 (HTTP {uploader.last_http_status})")
-                    elif error_type == 'auth' and error_message == '返回登录页面':
-                        logger.warning(
-                            f"【{self.cookie_id}】❌ 图片上传接口返回登录页，按旧版严格策略判定Cookie失效"
-                        )
-                        result['image_api'] = False
-                        result['valid'] = False
-                        result['details'].append("图片上传API: 返回登录页面")
-                    else:
-                        # 明确认证/会话异常才视为Cookie失效
-                        logger.warning(f"【{self.cookie_id}】❌ 图片上传API验证失败: {error_message}")
-                        result['image_api'] = False
-                        result['valid'] = False
-                        result['details'].append(f"图片上传API: {error_message[:50]}")
-                
-            finally:
-                # 清理测试图片
-                if os.path.exists(test_image_path):
-                    try:
-                        os.remove(test_image_path)
-                        logger.debug(f"【{self.cookie_id}】已删除测试图片")
-                    except Exception:
-                        pass
-                        
-        except Exception as e:
-            error_str = self._safe_str(e)
-            logger.error(f"【{self.cookie_id}】图片上传API验证异常: {error_str}")
-            error_lower = error_str.lower()
-            auth_keywords = ['返回登录页面', 'session过期', '令牌过期', 'login', 'mini_login', 'passport.goofish.com']
-            if any(keyword.lower() in error_lower for keyword in auth_keywords):
-                result['image_api'] = False
-                result['valid'] = False
-                result['details'].append(f"图片上传API: 验证异常({error_str[:50]})")
-            else:
-                # 上传校验异常可能是网络或环境问题，不直接判定为Cookie失效
-                result['image_api'] = None
-                result['inconclusive'] = True
-                if result['valid']:
-                    result['relogin_recommended'] = False
-                result['details'].append(f"图片上传API: 验证异常，结果不确定 - {error_str[:50]}")
-        
-        if result['image_api'] is False:
-            result['valid'] = False
-        elif result['web_session_api'] is False and result['image_api'] is not True:
-            result['valid'] = False
-        elif result['web_session_api'] is False and result['image_api'] is True:
-            logger.warning(f"【{self.cookie_id}】❌ 网页登录态与图片上传校验结果不一致，按严格策略判定Cookie失效")
-            result['valid'] = False
-            result['details'].append("校验结果: 网页登录态与图片上传结果不一致")
-
         # 汇总结果
         if result['valid']:
             if result['inconclusive']:
                 logger.warning(f"【{self.cookie_id}】⚠️ Cookie验证结果不确定: 未发现明确失效证据，但部分校验存在波动或结果矛盾")
             else:
-                logger.info(f"【{self.cookie_id}】✅ Cookie验证通过: 所有关键API均可用")
+                logger.info(f"【{self.cookie_id}】✅ Cookie验证通过: 网页登录态可用")
         else:
             logger.warning(f"【{self.cookie_id}】❌ Cookie验证失败:")
             for detail in result['details']:

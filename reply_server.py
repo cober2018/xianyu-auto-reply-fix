@@ -4162,7 +4162,9 @@ def _apply_token_recovery_hold_status(status: Dict[str, Any], cookie_id: str) ->
         else:
             status["token_refresh_status"] = "token_recovery_manual_hold"
             status["token_refresh_error_message"] = (
-                "Token自动恢复连续失败已达上限，已停止请求平台接口，需人工处理"
+                "登录已过期，已停止自动重试。请扫码重新登录"
+                if budget.get("hold_reason") == "login_expired"
+                else "Token自动恢复连续失败已达上限，已停止请求平台接口，需人工处理"
             )
     status.update(classify_account_health(status))
     return status
