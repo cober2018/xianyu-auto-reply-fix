@@ -276,6 +276,18 @@ def resolve_headless_flag(show_browser: bool) -> bool:
     return not bool(os.environ.get('DISPLAY'))
 
 
+def _chrome_brand_list(brand_name: str, major: str) -> str:
+    """按 Chromium 的规则生成 sec-ch-ua：占位品牌的写法和三项顺序都随主版本号变化。"""
+    seed = int(major)
+    chars = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_']
+    grease = (f'Not{chars[seed % 11]}A{chars[(seed + 1) % 11]}Brand', ['8', '99', '24'][seed % 3])
+    order = [(0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)][seed % 6]
+    brands = [None, None, None]
+    for position, brand in zip(order, (grease, ('Chromium', major), (brand_name, major))):
+        brands[position] = brand
+    return ', '.join(f'"{name}";v="{version}"' for name, version in brands)
+
+
 def get_consistent_browser_identity() -> Dict[str, str]:
     """所有 HTTP 侧 UA / sec-ch-ua / sec-ch-ua-platform 的统一出口。
 
@@ -288,11 +300,9 @@ def get_consistent_browser_identity() -> Dict[str, str]:
     major_version = version.split('.', 1)[0]
     brand_name = 'Microsoft Edge' if family == 'edge' else 'Google Chrome'
     return {
-        'user_agent': build_runtime_chrome_ua(version, family),
-        'sec_ch_ua': (
-            f'"{brand_name}";v="{major_version}", "Chromium";v="{major_version}", '
-            '"Not_A Brand";v="24"'
-        ),
+        # 真实 Chrome 的 UA 只报主版本号，后三段固定为 0
+        'user_agent': build_runtime_chrome_ua(f'{major_version}.0.0.0', family),
+        'sec_ch_ua': _chrome_brand_list(brand_name, major_version),
         'sec_ch_ua_platform': get_runtime_platform_fingerprint()['sec_ch_ua_platform'],
     }
 

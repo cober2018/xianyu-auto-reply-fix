@@ -49,6 +49,7 @@ from utils.notification_dispatcher import (
     render_notification_template,
 )
 from utils.item_pagination import normalize_item_list_page_size
+from utils import real_chrome
 
 
 MANUAL_VERIFICATION_CONTEXTS = {
@@ -9322,8 +9323,35 @@ class XianyuLive:
             logger.info(f"【{self.cookie_id}】已应用 {len(updates)} 个响应Cookie更新: source={source}")
         return changed
 
+    @staticmethod
+    def _default_headers() -> Dict[str, str]:
+        """配置里的通用请求头，浏览器身份换成本机真实 Chrome 的。"""
+        identity = get_consistent_browser_identity()
+        return {
+            **DEFAULT_HEADERS,
+            'user-agent': identity['user_agent'],
+            'sec-ch-ua': identity['sec_ch_ua'],
+            'sec-ch-ua-platform': identity['sec_ch_ua_platform'],
+        }
+
+    @staticmethod
+    def _im_user_agent() -> str:
+        """聊天连接注册时报的身份，格式和闲鱼网页（聊天组件 2.2.0）一致。"""
+        ua = get_consistent_browser_identity()['user_agent']
+        chrome = re.search(r'Chrome/[\d.]+', ua).group(0)
+        system = {'darwin': 'Mac OS/10.15.7', 'win32': 'Windows/10'}.get(sys.platform, 'Linux')
+        return f'{ua} DingTalk(2.2.0) OS({system}) Browser({chrome}) DingWeb/2.2.0 IMPaaS DingWeb/2.2.0'
+
+    def _mtop_post(self, url: str, **kwargs):
+        """有固定的真实 Chrome 时由它发请求，否则照旧由软件自己发。"""
+        if real_chrome.has_profile(self.cookie_id):
+            return real_chrome.ChromePost(
+                self.cookie_id, url, kwargs['params'], kwargs['data'], trans_cookies(self.cookies_str))
+        return self.session.post(url, **kwargs)
+
     def _build_websocket_headers(self) -> Dict[str, str]:
         headers = WEBSOCKET_HEADERS.copy()
+        headers['User-Agent'] = get_consistent_browser_identity()['user_agent']
         headers['Cookie'] = self.cookies_str
         return headers
 
@@ -9858,7 +9886,7 @@ class XianyuLive:
             token = trans_cookies(self.cookies_str).get('_m_h5_tk', '').split('_')[0] if trans_cookies(self.cookies_str).get('_m_h5_tk') else ''
             params['sign'] = generate_sign(params['t'], token, data_val)
 
-            headers = DEFAULT_HEADERS.copy()
+            headers = self._default_headers()
             headers['content-type'] = 'application/x-www-form-urlencoded'
             headers['cookie'] = self.cookies_str
 
@@ -9867,7 +9895,7 @@ class XianyuLive:
                 request_kwargs['proxy'] = self._http_proxy_url
 
             api_url = API_ENDPOINTS.get('login_user')
-            async with self.session.post(
+            async with self._mtop_post(
                 api_url,
                 params=params,
                 data=data,
@@ -10045,7 +10073,7 @@ class XianyuLive:
             if getattr(self, '_http_proxy_url', None):
                 request_kwargs['proxy'] = self._http_proxy_url
             token_request_sent = True
-            async with self.session.post(
+            async with self._mtop_post(
                     api_url,
                     params=params,
                     data=data,
@@ -15334,7 +15362,7 @@ class XianyuLive:
                 "cache-header": "app-key token ua wv",
                 "app-key": APP_CONFIG.get('app_key'),
                 "token": self.current_token,
-                "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 DingTalk(2.1.5) OS(Windows/10) Browser(Chrome/133.0.0.0) DingWeb/2.1.5 IMPaaS DingWeb/2.1.5",
+                "ua": self._im_user_agent(),
                 "dt": "j",
                 "wv": "im:3,au:3,sy:6",
                 "sync": "0,0;0;0;",
@@ -16989,8 +17017,7 @@ class XianyuLive:
             login_profile_dir = os.path.join(os.getcwd(), 'browser_data', f'login_{self.cookie_id}')
             use_login_profile = os.path.isdir(login_profile_dir)
             if use_login_profile:
-                with open(os.path.join(login_profile_dir, 'DevToolsActivePort'), encoding='utf-8') as port_file:
-                    browser = await playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port_file.readline().strip()}")
+                browser = await playwright.chromium.connect_over_cdp(real_chrome.debug_url(self.cookie_id))
             else:
                 browser = await playwright.chromium.launch(
                     headless=resolve_headless_flag(show_browser),
@@ -17701,7 +17728,7 @@ class XianyuLive:
         """创建aiohttp session，支持代理配置"""
         if not self.session:
             # 创建带有cookies和headers的session
-            headers = DEFAULT_HEADERS.copy()
+            headers = self._default_headers()
 
             proxy_url = self._get_proxy_url()
             connector = None
@@ -17783,7 +17810,7 @@ class XianyuLive:
         if extra_params:
             params.update({k: v for k, v in extra_params.items() if v is not None})
 
-        headers = DEFAULT_HEADERS.copy()
+        headers = self._default_headers()
         headers['content-type'] = 'application/x-www-form-urlencoded'
         headers['cookie'] = self.cookies_str
 
@@ -17792,7 +17819,7 @@ class XianyuLive:
             request_kwargs['proxy'] = self._http_proxy_url
 
         api_url = f'https://h5api.m.goofish.com/h5/{api_name}/{version}/'
-        async with self.session.post(
+        async with self._mtop_post(
             api_url,
             params=params,
             data={'data': data_val},

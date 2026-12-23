@@ -5,23 +5,23 @@
 - 登录后不要关这个 Chrome 窗口：关键登录 Cookie 只在它开着时有效，软件每次续期都会连上它。
 - 调试端口只监听本机；只打印结果，不打印 Cookie 内容。
 """
-import asyncio, os, subprocess, sys, time
+import asyncio, os, socket, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 sys.path.insert(0, ROOT)
 from playwright.async_api import async_playwright
+from utils import real_chrome
 
 HOME = "https://www.goofish.com"
 acc = sys.argv[1]
 profile = os.path.join(ROOT, "browser_data", f"login_{acc}")
 shot = os.path.join(ROOT, "browser_data", f"login_{acc}.png")
-port_file = os.path.join(profile, "DevToolsActivePort")
 
 
 async def connect(pw):
     try:
-        return await pw.chromium.connect_over_cdp(f"http://127.0.0.1:{open(port_file).readline().strip()}")
+        return await pw.chromium.connect_over_cdp(real_chrome.debug_url(acc))
     except Exception:
         return None
 
@@ -45,10 +45,15 @@ async def main():
     async with async_playwright() as pw:
         browser = await connect(pw)
         if not browser:
-            if os.path.exists(port_file):
-                os.remove(port_file)
+            # 端口先选好再传：用 0 让 Chrome 自选的话，它会自报 navigator.webdriver=true
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            os.makedirs(profile, exist_ok=True)
+            with open(os.path.join(profile, "debug_port"), "w") as f:
+                f.write(str(port))
             subprocess.run(["open", "-na", "Google Chrome", "--args", f"--user-data-dir={profile}",
-                            "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", HOME], check=True)
+                            f"--remote-debugging-port={port}", "--no-first-run", "--no-default-browser-check", HOME], check=True)
             for _ in range(20):
                 await asyncio.sleep(1)
                 browser = await connect(pw)
