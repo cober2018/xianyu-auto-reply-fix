@@ -5,6 +5,8 @@ description: 操控本机运行的闲鱼自动回复服务(xianyu-auto-reply,Fas
 
 # 闲鱼自动回复服务操控
 
+> **日常操作先用 `xianyu` 命令，见同目录 `xianyu-cli.md`。** 下面的接口说明只在排查故障时参考。
+
 ## 服务定位与前置检查
 
 - 默认地址 `http://127.0.0.1:8090`,可用环境变量 `XIANYU_BASE_URL` 或 `--base-url` 覆盖。

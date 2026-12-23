@@ -108,7 +108,7 @@ def request(args, method, path, body=None, _retried=False):
     base_url = resolve_base_url(args, creds)
     token = creds.get("token")
 
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "X-Xianyu-Cli": "1"}  # 本机免登录标记
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if body is not None:

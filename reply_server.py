@@ -78,7 +78,36 @@ SESSION_TOKENS = {}  # 存储会话token: {token: {'user_id': int, 'username': s
 TOKEN_EXPIRE_TIME = 24 * 60 * 60  # token过期时间：24小时
 
 # HTTP Bearer认证
-security = HTTPBearer(auto_error=False)
+class LocalCliBearer(HTTPBearer):
+    """本机的 xianyu 命令免登录，按管理员处理；其他访问照常要登录。
+
+    只认：来源是本机、访问的是本机地址、带命令标记，并且不是网页（网页会带 Origin/Sec-Fetch-*）
+    或代理转进来的请求。
+    """
+
+    LOCAL_TOKEN = secrets.token_urlsafe(32)  # 只在进程内使用，不落盘、不外传
+
+    async def __call__(self, request: Request) -> Optional[HTTPAuthorizationCredentials]:
+        headers = request.headers
+        if (
+            headers.get("x-xianyu-cli") == "1"
+            and request.client and request.client.host == "127.0.0.1"
+            and request.url.hostname in ("127.0.0.1", "localhost")
+            and not any(h in headers for h in ("origin", "sec-fetch-site", "x-forwarded-for", "forwarded"))
+        ):
+            user = db_manager.get_user_by_username(ADMIN_USERNAME)
+            if user:
+                SESSION_TOKENS[self.LOCAL_TOKEN] = {
+                    'user_id': user['id'],
+                    'username': user['username'],
+                    'is_admin': user.get('is_admin', False),
+                    'timestamp': time.time(),
+                }
+                return HTTPAuthorizationCredentials(scheme="Bearer", credentials=self.LOCAL_TOKEN)
+        return await super().__call__(request)
+
+
+security = LocalCliBearer(auto_error=False)
 
 # 扫码登录检查锁 - 防止并发处理同一个session
 qr_check_locks = defaultdict(lambda: asyncio.Lock())
@@ -11730,7 +11759,8 @@ async def get_all_items_from_account(request: dict, current_user: Dict[str, Any]
                 "success": True,
                 "message": f"成功同步 {total_count} 个商品（共{total_pages}页），最新商品详情已更新",
                 "total_count": total_count,
-                "total_pages": total_pages
+                "total_pages": total_pages,
+                "items": [{k: i.get(k) for k in ("id", "title", "price")} for i in result.get('items', [])]
             }
 
     except Exception as e:
