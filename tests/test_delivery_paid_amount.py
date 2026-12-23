@@ -54,3 +54,22 @@ def test_refunded_order_is_never_sent(live, status):
 def test_rules_without_amount_work_as_before(live):
     rules = [{"id": 1, "description": None}]
     assert live._pick_rules_by_paid_amount(rules, "1") == (rules, None)
+
+
+@pytest.mark.parametrize("amount,ok", [("29.90", True), ("0.01", False)])
+def test_order_with_spec_is_checked_too(live, amount, ok):
+    db = live.db
+    db.update_item_multi_spec_status("acc", "100", True)
+    card = db.create_card(name="h", card_type="text", text_content="历史内容", user_id=1,
+                          is_multi_spec=True, spec_name="版本", spec_value="历史数据")
+    db.create_delivery_rule(keyword="可转债历史日线", card_id=card, enabled=True, description="实付=29.90", user_id=1)
+
+    async def detail(*args, **kwargs):
+        return {"spec_name": "版本", "spec_value": "历史数据"}
+    live.fetch_order_detail_info = detail
+    result = deliver(live, amount)
+    assert bool(result["success"]) is ok
+    if ok:
+        assert "历史内容" in result["content"]
+    else:
+        assert result["match_mode"] == "blocked_paid_amount"

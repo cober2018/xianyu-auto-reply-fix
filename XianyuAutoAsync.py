@@ -13997,6 +13997,12 @@ class XianyuLive:
                     logger.error(block_reason)
                     return build_result(False, error=block_reason, match_mode_value='blocked_multiple_no_spec_rules')
 
+            # 有规格的订单也要核对实付金额
+            delivery_rules, amount_error = self._pick_rules_by_paid_amount(delivery_rules, order_id)
+            if amount_error:
+                logger.warning(f"【{self.cookie_id}】{amount_error}")
+                return build_result(False, error=amount_error, match_mode_value='blocked_paid_amount')
+
             # 使用第一个匹配的规则（按关键字长度降序排列，优先匹配更精确的规则）
             rule = delivery_rules[0]
             matched_rule_context = rule
