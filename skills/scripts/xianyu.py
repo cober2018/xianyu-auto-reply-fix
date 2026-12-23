@@ -16,7 +16,7 @@
   xianyu send <会话ID> <买家ID> <内容>
   xianyu deliver <订单ID>
   xianyu card-add <名称> <内容文件>
-  xianyu rule-add <关键词> <发货内容ID>   新规则默认停用
+  xianyu rule-add <关键词> <发货内容ID> [--paid 金额]   新规则默认停用；--paid 只在实付正好等于它时发货
   xianyu rule-on <规则ID> / rule-off <规则ID>
   xianyu login                        打开扫码窗口，返回二维码图片；再用 status 看结果
 
@@ -102,6 +102,7 @@ def main():
     c["deliver"].add_argument("order")
     c["card-add"].add_argument("name"); c["card-add"].add_argument("file")
     c["rule-add"].add_argument("keyword"); c["rule-add"].add_argument("card", type=int)
+    c["rule-add"].add_argument("--paid", type=float)
     c["rule-on"].add_argument("id", type=int); c["rule-off"].add_argument("id", type=int)
     a = p.parse_args()
 
@@ -145,7 +146,7 @@ def main():
 
     if a.cmd == "rules":
         out({"ok": True, "rules": pick(call(a, "GET", "/delivery-rules"),
-                                       "id", "keyword", "card_id", "card_name", "enabled", "delivery_times")})
+                                       "id", "keyword", "card_id", "card_name", "description", "enabled", "delivery_times")})
 
     if a.cmd == "logs":
         out({"ok": True, "deliveries": call(a, "GET", f"/delivery-logs/recent?limit={a.limit}"),
@@ -192,9 +193,10 @@ def main():
         out({"ok": True, "result": call(a, "POST", "/cards", {"name": a.name, "type": "text", "text_content": text})})
 
     if a.cmd == "rule-add":
-        confirm(a, {"关键词": a.keyword, "发货内容ID": a.card, "状态": "停用，核对后用 rule-on 启用"})
+        note = f"实付={a.paid:.2f}" if a.paid else None
+        confirm(a, {"关键词": a.keyword, "发货内容ID": a.card, "条件": note or "不看金额", "状态": "停用，核对后用 rule-on 启用"})
         out({"ok": True, "result": call(a, "POST", "/delivery-rules", {
-            "keyword": a.keyword, "card_id": a.card, "enabled": False})})
+            "keyword": a.keyword, "card_id": a.card, "enabled": False, "description": note})})
 
     if a.cmd in ("rule-on", "rule-off"):
         rule_set(a, a.cmd == "rule-on")

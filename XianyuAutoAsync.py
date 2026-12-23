@@ -13654,6 +13654,21 @@ class XianyuLive:
                 logger.error(f"【{self.cookie_id}】获取订单详情异常: {self._safe_str(e)}")
                 return None
 
+    def _pick_rules_by_paid_amount(self, rules: list, order_id: str):
+        """规则备注里写了「实付=金额」的，只有订单实付正好等于它才发货。返回 (规则, 不发的原因)。"""
+        tagged = [(rule, re.search(r'实付=(\d+(?:\.\d{1,2})?)', rule.get('description') or '')) for rule in rules]
+        tagged = [(rule, float(match.group(1))) for rule, match in tagged if match]
+        if not tagged:
+            return rules, None
+        order = (db_manager.get_order_by_id(order_id) if order_id else None) or {}
+        if order.get('order_status') in ('refunding', 'cancelled'):
+            return [], f"订单已退款或取消，不自动发货: order_id={order_id}"
+        paid = self._parse_order_amount_float(order.get('amount'))
+        matched = [rule for rule, amount in tagged if paid is not None and abs(paid - amount) < 0.005]
+        if not matched:
+            return [], f"实付金额 {paid} 和发货规则对不上，请人工发货: order_id={order_id}"
+        return matched, None
+
     async def _auto_delivery(self, item_id: str, item_title: str = None, order_id: str = None, send_user_id: str = None,
                              chat_id: str = None, send_user_name: str = None, include_meta: bool = False,
                              data_preview_index: int = 0, delivery_unit_index: int = 1):
@@ -13969,6 +13984,10 @@ class XianyuLive:
                     error_message = "无规格订单未找到匹配的普通发货规则"
                     logger.warning(f"{error_message}: {search_text[:50]}...")
                     return build_result(False, error=error_message, match_mode_value='blocked_no_rule')
+                delivery_rules, amount_error = self._pick_rules_by_paid_amount(delivery_rules, order_id)
+                if amount_error:
+                    logger.warning(f"【{self.cookie_id}】{amount_error}")
+                    return build_result(False, error=amount_error, match_mode_value='blocked_paid_amount')
                 if len(delivery_rules) != 1:
                     block_reason = (
                         f"无规格订单匹配到{len(delivery_rules)}条普通规则，已阻断自动发货以避免错发: "
