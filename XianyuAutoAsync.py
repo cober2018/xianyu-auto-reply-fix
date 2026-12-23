@@ -16984,10 +16984,18 @@ class XianyuLive:
             # Cookie刷新模式：读取账号配置以决定浏览器模式（默认无头）
             account_info = db_manager.get_cookie_details(self.cookie_id) or {}
             show_browser = bool(account_info.get('show_browser', False))
-            browser = await playwright.chromium.launch(
-                headless=resolve_headless_flag(show_browser),
-                args=browser_args
-            )
+            # 有固定登录目录时，连上一直开着的真实 Chrome 续期，不再把 Cookie 搬进临时浏览器。
+            # 关键登录 Cookie 只在 Chrome 开着时有效，所以这里只连接、不关闭它（由 tools/real_browser_login.py 打开）
+            login_profile_dir = os.path.join(os.getcwd(), 'browser_data', f'login_{self.cookie_id}')
+            use_login_profile = os.path.isdir(login_profile_dir)
+            if use_login_profile:
+                with open(os.path.join(login_profile_dir, 'DevToolsActivePort'), encoding='utf-8') as port_file:
+                    browser = await playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port_file.readline().strip()}")
+            else:
+                browser = await playwright.chromium.launch(
+                    headless=resolve_headless_flag(show_browser),
+                    args=browser_args
+                )
 
             # 创建浏览器上下文
             context_options = {
@@ -16997,7 +17005,7 @@ class XianyuLive:
             # 使用标准窗口大小
             context_options['viewport'] = {'width': 1920, 'height': 1080}
 
-            context = await browser.new_context(**context_options)
+            context = browser.contexts[0] if use_login_profile else await browser.new_context(**context_options)
 
             # 设置当前Cookie
             cookies = []
@@ -17011,11 +17019,12 @@ class XianyuLive:
                         'path': '/'
                     })
 
-            await context.add_cookies(cookies)
-            logger.info(f"【{self.cookie_id}】已设置 {len(cookies)} 个Cookie到浏览器")
+            if not use_login_profile:
+                await context.add_cookies(cookies)
+                logger.info(f"【{self.cookie_id}】已设置 {len(cookies)} 个Cookie到浏览器")
 
             # 创建页面
-            page = await context.new_page()
+            page = context.pages[0] if use_login_profile and context.pages else await context.new_page()
 
             # 等待页面准备
             await asyncio.sleep(0.1)
@@ -17078,7 +17087,13 @@ class XianyuLive:
 
             # Cookie刷新模式：正常更新Cookie
             logger.info(f"【{self.cookie_id}】获取更新后的Cookie...")
-            updated_cookies = await context.cookies()
+            updated_cookies = await context.cookies(*(['https://www.goofish.com'] if use_login_profile else []))
+            if use_login_profile and (
+                any('mini_login' in frame.url for frame in page.frames)
+                or not any(c['name'] == 'unb' and c['value'] == str(self.cookies.get('unb') or '') for c in updated_cookies)
+            ):
+                logger.error(f"【{self.cookie_id}】固定浏览器里没有登录这个账号，请重新运行 tools/real_browser_login.py 扫码")
+                return False
             
             # 获取并打印当前页面标题
             page_title = await page.title()
