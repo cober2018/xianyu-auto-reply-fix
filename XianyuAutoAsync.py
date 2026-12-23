@@ -16975,6 +16975,8 @@ class XianyuLive:
 
             # 访问指定页面
             target_url = "https://www.goofish.com/im"
+            if use_login_profile:
+                await real_chrome.wait_turn(self.cookie_id, real_chrome.PAGE_GAP)
             logger.info(f"【{self.cookie_id}】访问页面: {target_url}")
 
             # 使用更灵活的页面访问策略
@@ -16997,37 +16999,40 @@ class XianyuLive:
                 else:
                     raise e
 
-            # Cookie刷新模式：执行两次刷新
-            logger.info(f"【{self.cookie_id}】页面加载完成，开始刷新...")
-            await asyncio.sleep(1)
+            if use_login_profile:
+                await asyncio.sleep(5)  # 真实 Chrome 打开一次就够，不连着刷新
+            else:
+                # Cookie刷新模式：执行两次刷新
+                logger.info(f"【{self.cookie_id}】页面加载完成，开始刷新...")
+                await asyncio.sleep(1)
 
-            # 第一次刷新 - 带重试机制
-            logger.info(f"【{self.cookie_id}】执行第一次刷新...")
-            try:
-                await page.reload(wait_until='domcontentloaded', timeout=12000)
-                logger.info(f"【{self.cookie_id}】第一次刷新成功")
-            except Exception as e:
-                if 'timeout' in str(e).lower():
-                    logger.warning(f"【{self.cookie_id}】第一次刷新超时，使用降级策略...")
-                    await page.reload(wait_until='load', timeout=15000)
-                    logger.info(f"【{self.cookie_id}】第一次刷新成功（降级策略）")
-                else:
-                    raise e
-            await asyncio.sleep(1)
+                # 第一次刷新 - 带重试机制
+                logger.info(f"【{self.cookie_id}】执行第一次刷新...")
+                try:
+                    await page.reload(wait_until='domcontentloaded', timeout=12000)
+                    logger.info(f"【{self.cookie_id}】第一次刷新成功")
+                except Exception as e:
+                    if 'timeout' in str(e).lower():
+                        logger.warning(f"【{self.cookie_id}】第一次刷新超时，使用降级策略...")
+                        await page.reload(wait_until='load', timeout=15000)
+                        logger.info(f"【{self.cookie_id}】第一次刷新成功（降级策略）")
+                    else:
+                        raise e
+                await asyncio.sleep(1)
 
-            # 第二次刷新 - 带重试机制
-            logger.info(f"【{self.cookie_id}】执行第二次刷新...")
-            try:
-                await page.reload(wait_until='domcontentloaded', timeout=12000)
-                logger.info(f"【{self.cookie_id}】第二次刷新成功")
-            except Exception as e:
-                if 'timeout' in str(e).lower():
-                    logger.warning(f"【{self.cookie_id}】第二次刷新超时，使用降级策略...")
-                    await page.reload(wait_until='load', timeout=15000)
-                    logger.info(f"【{self.cookie_id}】第二次刷新成功（降级策略）")
-                else:
-                    raise e
-            await asyncio.sleep(1)
+                # 第二次刷新 - 带重试机制
+                logger.info(f"【{self.cookie_id}】执行第二次刷新...")
+                try:
+                    await page.reload(wait_until='domcontentloaded', timeout=12000)
+                    logger.info(f"【{self.cookie_id}】第二次刷新成功")
+                except Exception as e:
+                    if 'timeout' in str(e).lower():
+                        logger.warning(f"【{self.cookie_id}】第二次刷新超时，使用降级策略...")
+                        await page.reload(wait_until='load', timeout=15000)
+                        logger.info(f"【{self.cookie_id}】第二次刷新成功（降级策略）")
+                    else:
+                        raise e
+                await asyncio.sleep(1)
 
             # Cookie刷新模式：正常更新Cookie
             logger.info(f"【{self.cookie_id}】获取更新后的Cookie...")
