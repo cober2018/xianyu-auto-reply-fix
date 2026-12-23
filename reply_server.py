@@ -11745,7 +11745,7 @@ async def get_all_items_from_account(request: dict, current_user: Dict[str, Any]
 
         # 调用获取所有商品信息的方法（自动分页）并同步最新商品详情
         logger.info(f"开始同步账号 {cookie_id} 的所有商品信息和最新详情")
-        result = await xianyu_instance.get_all_items(sync_item_details=True)
+        result = await xianyu_instance.get_all_items(sync_item_details=request.get('sync_details', True))
 
         # 关闭session
         await xianyu_instance.close_session()

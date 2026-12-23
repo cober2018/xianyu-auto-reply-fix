@@ -121,7 +121,7 @@ def main():
     if a.cmd == "items":
         cid = account(a)
         if not a.history:
-            items = call(a, "POST", "/items/get-all-from-account", {"cookie_id": cid})["items"]
+            items = call(a, "POST", "/items/get-all-from-account", {"cookie_id": cid, "sync_details": False})["items"]
             out({"ok": True, "on_sale": len(items), "items": items})
         out({"ok": True, "note": "本地历史记录，不代表还在售", "items": pick(call(a, "GET", f"/items/cookie/{cid}")["items"],
                                        "item_id", "item_title", "item_price", "updated_at")})
