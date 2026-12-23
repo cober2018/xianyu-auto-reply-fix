@@ -8,6 +8,7 @@ import json
 import time
 import aiohttp
 from loguru import logger
+from utils import real_chrome
 from utils.xianyu_utils import generate_sign, trans_cookies, get_consistent_browser_identity
 
 # 发货凭证（tradeText）长度硬上限；可被 auto_confirm(trade_text_max_length=...) 覆盖用于灰度压测
@@ -226,10 +227,12 @@ class SecureConfirm:
                 proxy_url = None
 
             async with aiohttp.ClientSession(headers=request_headers, timeout=request_timeout) as session:
-                async with session.post(
+                async with real_chrome.post(
+                    self.cookie_id, session,
                     'https://h5api.m.goofish.com/h5/mtop.taobao.idle.logistic.consign.dummy/1.0/',
                     params=params,
                     data=data,
+                    cookies=trans_cookies(self.cookies_str),
                     proxy=proxy_url
                 ) as response:
                     res_json = await response.json()

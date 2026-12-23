@@ -70,7 +70,7 @@ class ItemPolishModule:
         params, payload = self._build_polish_request('mtop.taobao.idle.item.polish', item_id)
 
         try:
-            async with self.runtime.session.post(
+            async with self.runtime._mtop_post(
                 'https://h5api.m.goofish.com/h5/mtop.taobao.idle.item.polish/1.0/',
                 params=params,
                 data=payload,
@@ -112,7 +112,7 @@ class ItemPolishModule:
         params, payload = self._build_polish_request('mtop.idle.item.polish', item_id)
 
         try:
-            async with self.runtime.session.post(
+            async with self.runtime._mtop_post(
                 'https://h5api.m.goofish.com/h5/mtop.idle.item.polish/1.0/',
                 params=params,
                 data=payload,

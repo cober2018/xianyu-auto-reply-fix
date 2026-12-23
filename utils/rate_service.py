@@ -17,7 +17,8 @@ from typing import Any, Dict, Tuple
 import aiohttp
 from loguru import logger
 
-from utils.xianyu_utils import get_consistent_browser_identity
+from utils import real_chrome
+from utils.xianyu_utils import get_consistent_browser_identity, trans_cookies
 
 
 APP_KEY = "34839810"
@@ -176,7 +177,10 @@ class RateService:
         try:
             timeout = aiohttp.ClientTimeout(total=20)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(RATE_API_URL, params=params, headers=headers, data={"data": data_val}) as response:
+                async with real_chrome.post(
+                    self.account_id, session, RATE_API_URL, params=params, headers=headers,
+                    data={"data": data_val}, cookies=trans_cookies(self.cookie_string),
+                ) as response:
                     try:
                         result = await response.json(content_type=None)
                     except Exception:
@@ -297,11 +301,13 @@ async def fetch_merchant_rate_list(
         try:
             timeout = aiohttp.ClientTimeout(total=20)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(
+                async with real_chrome.post(
+                    account_id, session,
                     MERCHANT_RATE_LIST_API_URL,
                     params=params,
                     headers=headers,
                     data={"data": data_val},
+                    cookies=trans_cookies(current_cookie),
                 ) as response:
                     try:
                         result = await response.json(content_type=None)

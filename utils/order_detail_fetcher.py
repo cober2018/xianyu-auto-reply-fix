@@ -14,8 +14,9 @@ import re
 import json
 from threading import Lock
 from collections import defaultdict
+from utils import real_chrome
 from utils.time_utils import parse_local_datetime_text_to_db_utc
-from utils.xianyu_utils import get_consistent_browser_identity
+from utils.xianyu_utils import get_consistent_browser_identity, trans_cookies
 
 # 修复Docker环境中的asyncio事件循环策略问题
 if sys.platform.startswith('linux') or os.getenv('DOCKER_ENV'):
@@ -116,6 +117,8 @@ class OrderDetailFetcher:
 
         # Cookie配置 - 支持动态传入
         self.cookie = cookie_string
+        # 有固定的真实 Chrome 时在里面开标签，不另开浏览器
+        self._shared = real_chrome.has_profile(cookie_id_for_log)
 
     async def init_browser(self, headless: bool = None):
         """初始化浏览器"""
@@ -127,6 +130,16 @@ class OrderDetailFetcher:
             logger.info(f"开始初始化浏览器，headless模式: {headless}")
 
             self._playwright = await async_playwright().start()
+
+            if self._shared:
+                self.browser = await self._playwright.chromium.connect_over_cdp(
+                    real_chrome.debug_url(self.cookie_id_for_log), timeout=10000)
+                self.context = self.browser.contexts[0]
+                login = {c['name']: c['value'] for c in await self.context.cookies(real_chrome.HOME)}
+                if login.get('unb') != trans_cookies(self.cookie).get('unb'):
+                    raise RuntimeError("固定的 Chrome 里登录的不是这个账号")
+                self.page = await self.context.new_page()
+                return True
 
             # 启动浏览器（Docker环境优化）
             browser_args = [
@@ -333,11 +346,13 @@ class OrderDetailFetcher:
                     logger.info(f"开始访问订单详情页面: {url}")
 
                     # 访问页面（带重试机制）
-                    max_retries = 2
+                    max_retries = 0 if self._shared else 2
                     response = None
 
                     for retry in range(max_retries + 1):
                         try:
+                            if self._shared:
+                                await real_chrome.wait_turn(self.cookie_id_for_log, real_chrome.PAGE_GAP)
                             response = await self.page.goto(url, wait_until='networkidle', timeout=timeout * 1000)
 
                             if response and response.status == 200:
@@ -404,6 +419,8 @@ class OrderDetailFetcher:
                             f"sku_info={sku_info}, order_status={order_status}"
                         )
                         try:
+                            if self._shared:
+                                await real_chrome.wait_turn(self.cookie_id_for_log, real_chrome.PAGE_GAP)
                             await self.page.reload(wait_until='networkidle', timeout=timeout * 1000)
                             await asyncio.sleep(2)
                             retry_sku_info = await self._get_sku_content()
@@ -2577,7 +2594,7 @@ class OrderDetailFetcher:
                     pass
                 self.page = None
 
-            if self.context:
+            if self.context and not self._shared:
                 try:
                     await self.context.close()
                 except:
@@ -2611,7 +2628,7 @@ class OrderDetailFetcher:
             self._clear_response_capture_handler()
             if self.page:
                 await self.page.close()
-            if self.context:
+            if self.context and not self._shared:
                 await self.context.close()
             if self.browser:
                 await self.browser.close()

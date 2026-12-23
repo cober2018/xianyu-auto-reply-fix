@@ -17,6 +17,7 @@ from typing import Any, Dict, Tuple
 import aiohttp
 from loguru import logger
 
+from utils import real_chrome
 from utils.xianyu_utils import get_consistent_browser_identity
 
 
@@ -165,7 +166,10 @@ class RedFlowerService:
         try:
             timeout = aiohttp.ClientTimeout(total=30)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(RED_FLOWER_API_URL, params=params, headers=headers, data={"data": data_val}) as response:
+                async with real_chrome.post(
+                    self.account_id, session, RED_FLOWER_API_URL, params=params, headers=headers,
+                    data={"data": data_val}, cookies=self.cookies_dict,
+                ) as response:
                     try:
                         result = await response.json(content_type=None)
                     except Exception:

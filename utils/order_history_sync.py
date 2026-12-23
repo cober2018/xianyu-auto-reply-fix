@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 from loguru import logger
 
+from utils import real_chrome
 from utils.order_detail_fetcher import OrderDetailFetcher
 from utils.time_utils import parse_db_timestamp, parse_local_datetime_text_to_db_utc
 from utils.xianyu_utils import generate_sign, trans_cookies, get_consistent_browser_identity
@@ -319,10 +320,12 @@ class OrderHistoryPageFetcher:
         except Exception as exc:
             raise RuntimeError(str(exc)) from exc
 
-        async with self.session.post(
+        async with real_chrome.post(
+            self.cookie_id_for_log, self.session,
             ORDER_LIST_API_URL,
             params=params,
             data={'data': data_val},
+            cookies=self.cookies,
             headers=self._build_request_headers(),
         ) as response:
             try:

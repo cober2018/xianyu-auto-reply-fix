@@ -134,7 +134,7 @@ def main():
              "order_status", "amount", "created_at", "fulfillment", "pending_confirm_error")})
 
     if a.cmd == "chats":
-        q = urlencode({"cookie_id": account(a), "limit": a.limit})
+        q = urlencode({"cookie_id": account(a), "limit": a.limit, "enrich": "false"})
         out({"ok": True, "result": call(a, "GET", f"/api/chat/sessions?{q}")})
 
     if a.cmd == "messages":

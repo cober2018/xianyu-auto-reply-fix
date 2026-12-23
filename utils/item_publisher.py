@@ -10,6 +10,7 @@ import aiohttp
 from PIL import Image
 from loguru import logger
 
+from utils import real_chrome
 from utils.xianyu_utils import generate_sign, trans_cookies, get_consistent_browser_identity
 from utils.product_sku import build_sku_payload_fields, normalize_sku_config
 
@@ -1340,10 +1341,12 @@ class ItemPublisher:
         headers = self._build_headers(extra_headers=extra_headers)
         url = f"https://h5api.m.goofish.com/h5/{api_name}/{version}/"
 
-        async with self.session.post(
+        async with real_chrome.post(
+            self.cookie_id, self.session,
             url,
             params=params,
             data={"data": data_val},
+            cookies=self.cookies,
             headers=headers,
             **self._build_request_kwargs(),
         ) as response:

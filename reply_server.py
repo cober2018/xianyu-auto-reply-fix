@@ -3010,7 +3010,7 @@ class ChatHydrationDebug(BaseModel):
 
 
 _chat_session_enrichment_cache: Dict[str, Dict[str, Any]] = {}
-_CHAT_SESSION_ENRICHMENT_TTL_SECONDS = 180
+_CHAT_SESSION_ENRICHMENT_TTL_SECONDS = 900
 _chat_user_info_cache: Dict[str, Dict[str, Any]] = {}
 _CHAT_USER_INFO_TTL_SECONDS = 24 * 60 * 60
 _CHAT_USER_INFO_MISS_TTL_SECONDS = 10 * 60
@@ -3325,16 +3325,26 @@ async def _enrich_single_chat_session(cookie_id: str, session: Dict[str, Any]) -
     return {**session, **enriched}
 
 
-async def _enrich_chat_sessions(cookie_id: str, sessions: List[Dict[str, Any]], limit: int = 30) -> List[Dict[str, Any]]:
-    if not sessions:
-        return []
-    sessions = list(sessions)
-    priority_sessions = sessions[:max(1, min(limit, len(sessions)))]
-    remaining_sessions = sessions[len(priority_sessions):]
-    enriched_priority = []
-    for session in priority_sessions:
-        enriched_priority.append(await _enrich_single_chat_session(cookie_id, session))
-    return enriched_priority + remaining_sessions
+_chat_enrich_tasks: Dict[str, asyncio.Task] = {}
+
+
+def _enrich_chat_sessions(cookie_id: str, sessions: List[Dict[str, Any]], limit: int = 30) -> List[Dict[str, Any]]:
+    """先返回已有的资料；limit 个会话里缺的由后台一个个补，下次打开列表就有。"""
+    result, missing = [], []
+    for index, session in enumerate(sessions):
+        cached = _get_cached_chat_session_enrichment(_build_chat_session_cache_key(cookie_id, session))
+        if cached is None and index < limit:
+            missing.append(session)
+        result.append({**session, **(cached or {})})
+
+    async def fill():
+        for session in missing:
+            await _enrich_single_chat_session(cookie_id, session)
+
+    running = _chat_enrich_tasks.get(cookie_id)
+    if missing and (running is None or running.done()):
+        _chat_enrich_tasks[cookie_id] = asyncio.create_task(fill())
+    return result
 
 
 def _safe_json_loads(raw_value: Any) -> Dict[str, Any]:
@@ -14240,6 +14250,7 @@ async def get_chat_sessions(
     limit: int = 100,
     cursor: Optional[int] = None,
     remote: bool = True,
+    enrich: bool = True,
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """获取指定账号的会话列表，优先直连IM，失败时回退本地缓存。"""
@@ -14307,7 +14318,7 @@ async def get_chat_sessions(
             )
 
         sessions = _annotate_chat_sessions(cookie_id, sessions)
-        sessions = await _enrich_chat_sessions(cookie_id, sessions, limit=min(max(normalized_limit, 20), 30))
+        sessions = _enrich_chat_sessions(cookie_id, sessions, limit=10 if enrich else 0)
         return {
             'success': True,
             'sessions': sessions,

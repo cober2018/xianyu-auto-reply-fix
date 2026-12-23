@@ -2,10 +2,17 @@
 
 软件自己发的请求，连接方式和请求头都和 Chrome 不同；由真实页面发出，就和本人在网页上操作是同一个浏览器。
 Chrome 由 tools/real_browser_login.py 打开，这里只连接，不关闭它。
+
+同一个账号的所有访问在这里排队：一次一个，中间留间隔；闲鱼要求验证时全部停下，等用户处理。
 """
 import asyncio
 import json
 import os
+import random
+import re
+import threading
+import time
+from http.cookies import SimpleCookie
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
@@ -18,6 +25,35 @@ _CALL = """async ([api, v, data, extra]) => {
   try { return await window.lib.mtop.request({api, v, data, type: 'POST', dataType: 'json', timeout: 20000, ...extra}); }
   catch (e) { return {ret: (e && e.ret) || ['FAIL_BROWSER::' + ((e && e.message) || e)], data: (e && e.data) || {}}; }
 }"""
+
+
+REQUEST_GAP = (1.5, 3.5)  # 两次接口请求之间的秒数
+PAGE_GAP = (25, 40)  # 两次打开网页之间的秒数
+VERIFY_PAUSE_SECONDS = 1800
+_VERIFY = re.compile(r"RGV587|FAIL_SYS_USER_VALIDATE|punish|被挤爆", re.I)
+_lock = threading.Lock()  # 软件里有不止一个事件循环，所以不用 asyncio.Lock
+_next_turn: Dict[tuple, float] = {}
+_paused_until: Dict[str, float] = {}
+
+
+def _check_paused(account: str) -> None:
+    if time.time() < _paused_until.get(account, 0):
+        raise aiohttp.ClientConnectionError("闲鱼要求验证，已暂停访问，请先在固定的 Chrome 里处理")
+
+
+async def wait_turn(account: str, gap=REQUEST_GAP) -> None:
+    """排队等轮到自己。接口请求和打开网页各排各的队。"""
+    _check_paused(account)
+    with _lock:
+        now = time.monotonic()
+        turn = max(now, _next_turn.get((account, gap), 0))
+        _next_turn[(account, gap)] = turn + random.uniform(*gap)
+    await asyncio.sleep(turn - now)
+    _check_paused(account)
+
+
+def resume(account: str) -> None:
+    _paused_until.pop(account, None)
 
 
 def profile_dir(account: str) -> str:
@@ -38,20 +74,28 @@ def debug_url(account: str) -> str:
     raise aiohttp.ClientConnectionError("固定的 Chrome 没有打开，请运行 tools/real_browser_login.py")
 
 
+def post(account: str, session, url: str, *, cookies: Dict[str, str], **kwargs):
+    """有固定的真实 Chrome 时由它发请求，否则照旧由软件自己发。"""
+    if has_profile(account):
+        return ChromePost(account, url, kwargs["params"], kwargs["data"], cookies)
+    return session.post(url, **kwargs)
+
+
 class ChromePost:
     """用法同 aiohttp 的 session.post(...)：async with 得到带 status / headers / json() / text() 的响应。"""
 
     def __init__(self, account: str, url: str, params: Dict[str, Any], data: Dict[str, str], cookies: Dict[str, str]):
         _, _, self.api, self.version = urlsplit(url).path.rstrip("/").split("/")
-        self.account, self.cookies = account, cookies
+        self.account, self._login = account, cookies
         self.data = json.loads(data["data"])
         self.extra = {k: params[k] for k in ("sessionOption", "accountSite", "valueType", "spm_cnt") if k in params}
-        self.status, self.headers = 200, CIMultiDict()
+        self.status, self.headers, self.cookies = 200, CIMultiDict(), SimpleCookie()
         self._result: Optional[Dict[str, Any]] = None
 
     async def __aenter__(self):
         from playwright.async_api import Error, async_playwright
 
+        await wait_turn(self.account)
         try:
             async with async_playwright() as pw:
                 browser = await pw.chromium.connect_over_cdp(debug_url(self.account), timeout=10000)
@@ -60,14 +104,17 @@ class ChromePost:
                 if page is None:
                     raise aiohttp.ClientConnectionError("固定的 Chrome 里没有打开闲鱼页面")
                 before = {c["name"]: c["value"] for c in await context.cookies(HOME)}
-                if before.get("unb") != self.cookies.get("unb"):
+                if before.get("unb") != self._login.get("unb"):
                     raise aiohttp.ClientConnectionError("固定的 Chrome 里登录的不是这个账号")
                 self._result = await asyncio.wait_for(
                     page.evaluate(_CALL, [self.api, self.version, self.data, self.extra]), 25)
                 for c in await context.cookies(HOME):
-                    if self.cookies.get(c["name"]) != c["value"]:
+                    if self._login.get(c["name"]) != c["value"]:
                         self.headers.add("Set-Cookie", f"{c['name']}={c['value']}; Domain={c['domain']}; Path={c['path']}")
+                        self.cookies[c["name"]] = c["value"]
                 await browser.close()  # 只断开连接
+                if _VERIFY.search(json.dumps((self._result or {}).get("ret") or "", ensure_ascii=False)):
+                    _paused_until[self.account] = time.time() + VERIFY_PAUSE_SECONDS
         except Error as e:
             raise aiohttp.ClientConnectionError(f"固定的 Chrome 连不上: {type(e).__name__}") from e
         return self

@@ -378,6 +378,7 @@ class XianyuLive:
             if active:
                 active._auth_superseded = True
                 active.chat_ready = False
+            real_chrome.resume(cookie_id)
             if (db_manager.get_token_recovery_budget(cookie_id) or {}).get("hold_reason") == "login_expired":
                 db_manager.clear_token_recovery_budget(cookie_id)
         return True
@@ -9356,10 +9357,7 @@ class XianyuLive:
 
     def _mtop_post(self, url: str, **kwargs):
         """有固定的真实 Chrome 时由它发请求，否则照旧由软件自己发。"""
-        if real_chrome.has_profile(self.cookie_id):
-            return real_chrome.ChromePost(
-                self.cookie_id, url, kwargs['params'], kwargs['data'], trans_cookies(self.cookies_str))
-        return self.session.post(url, **kwargs)
+        return real_chrome.post(self.cookie_id, self.session, url, cookies=trans_cookies(self.cookies_str), **kwargs)
 
     def _build_websocket_headers(self) -> Dict[str, str]:
         headers = WEBSOCKET_HEADERS.copy()
@@ -11304,6 +11302,9 @@ class XianyuLive:
 
     async def _fetch_item_detail_from_browser(self, item_id: str) -> str:
         """使用浏览器获取商品详情"""
+        if real_chrome.has_profile(self.cookie_id):  # 不另开浏览器，用账号自己的 Chrome 问一次接口
+            info = await self.get_item_info(item_id)
+            return str((((info or {}).get('data') or {}).get('itemDO') or {}).get('desc') or '').strip()
         playwright = None
         browser = None
         try:
@@ -11683,7 +11684,7 @@ class XianyuLive:
         params['sign'] = sign
 
         try:
-            async with self.session.post(
+            async with self._mtop_post(
                 'https://h5api.m.goofish.com/h5/mtop.taobao.idle.pc.detail/1.0/',
                 params=params,
                 data=data
@@ -20170,7 +20171,7 @@ class XianyuLive:
         params['sign'] = sign
 
         try:
-            async with self.session.post(
+            async with self._mtop_post(
                 'https://h5api.m.goofish.com/h5/mtop.idle.web.xyh.item.list/1.0/',
                 params=params,
                 data={'data': data_val}

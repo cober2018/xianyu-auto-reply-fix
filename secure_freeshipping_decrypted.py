@@ -2,6 +2,7 @@ import asyncio
 import time
 import aiohttp
 from loguru import logger
+from utils import real_chrome
 from utils.xianyu_utils import trans_cookies, generate_sign
 
 
@@ -144,10 +145,12 @@ class SecureFreeshipping:
             # 设置请求超时
             request_timeout = aiohttp.ClientTimeout(total=30)
 
-            async with self.session.post(
+            async with real_chrome.post(
+                self.cookie_id, self.session,
                 'https://h5api.m.goofish.com/h5/mtop.idle.groupon.activity.seller.freeshipping/1.0/',
                 params=params,
                 data=data,
+                cookies=trans_cookies(self.cookies_str),
                 timeout=request_timeout
             ) as response:
                 res_json = await response.json()
