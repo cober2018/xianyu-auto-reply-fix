@@ -10009,11 +10009,12 @@ async def _sync_items_after_publish(
     page_sync_result = None
     item_synced = None
 
+    # 只读列表；新商品会自己取一次详情。把全部商品的详情连着读一遍容易出滑块，也会拖到命令超时
     try:
         page_sync_result = await xianyu_instance.get_item_list_info(
             page_number=1,
             page_size=MAX_ITEM_LIST_PAGE_SIZE,
-            sync_item_details=True,
+            sync_item_details=False,
         )
 
         if published_item_id:
@@ -10023,7 +10024,7 @@ async def _sync_items_after_publish(
             fallback_result = await xianyu_instance.get_all_items(
                 page_size=MAX_ITEM_LIST_PAGE_SIZE,
                 max_pages=3,
-                sync_item_details=True,
+                sync_item_details=False,
             )
             item_synced = bool(db_manager.get_item_info(cookie_id, published_item_id))
 

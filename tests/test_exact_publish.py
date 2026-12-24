@@ -155,3 +155,29 @@ def test_dry_run_stops_right_before_submitting(run):
     calls = run(dry_run=True)
     assert [c[0] for c in calls].count("upload") == 2
     assert not [name for name, _ in calls if "idleitem.publish" in name or "idleitem.edit" in name]
+
+
+def test_after_publish_only_the_list_is_read(monkeypatch):
+    import reply_server
+    import XianyuAutoAsync
+    asked = []
+
+    class Live:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def get_item_list_info(self, sync_item_details, **kwargs):
+            asked.append(sync_item_details)
+            return {"success": True}
+
+        async def get_all_items(self, sync_item_details, **kwargs):
+            asked.append(sync_item_details)
+            return {"success": True}
+
+        async def close_session(self):
+            pass
+
+    monkeypatch.setattr(XianyuAutoAsync, "XianyuLive", Live)
+    monkeypatch.setattr(reply_server.db_manager, "get_item_info", lambda *args: None)
+    asyncio.run(reply_server._sync_items_after_publish("a1", "unb=1", "9"))
+    assert asked == [False, False]
