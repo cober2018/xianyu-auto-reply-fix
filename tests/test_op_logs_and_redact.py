@@ -21,7 +21,7 @@ def test_credentials_are_hidden_next_to_chinese(secret):
         assert secret not in hide_credentials(text)
 
 
-@pytest.mark.parametrize("text", ["订单 5000000000000000001", "电话 234567892345", "Subscription", "2026-12-24 样本", "zsdk_ 开头"])
+@pytest.mark.parametrize("text", ["订单 5000000000000000001", "电话 234567892345", "Subscription", "2026-12-24 样本", "zsdk_ 开头", "https://pan.example.com/s/ab2345cdef67"])
 def test_ordinary_text_is_kept(text):
     assert hide_credentials(text) == text
 

@@ -73,3 +73,9 @@ def test_order_with_spec_is_checked_too(live, amount, ok):
         assert "历史内容" in result["content"]
     else:
         assert result["match_mode"] == "blocked_paid_amount"
+
+
+def test_masking_never_touches_what_the_buyer_receives(live):
+    text = "链接 https://pan.example.com/s/ab2345cdef67 提取码：ab23 兑换码 ABCD-2345-WXYZ"
+    live.db.conn.execute("UPDATE cards SET text_content = ? WHERE name = 's'", (text,))
+    assert text in deliver(live, "0.01")["content"]

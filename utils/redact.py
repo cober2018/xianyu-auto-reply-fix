@@ -5,9 +5,9 @@ from loguru import logger
 
 _KEY = re.compile(r"\b(zsdk_|zsmcp_)[A-Za-z0-9_-]{8,}", re.A)
 _C = "[2-9A-HJKMNP-Za-hjkmnp-z]"
-# 三段 4 位；不带连字符时要同时有字母和数字，免得误伤长数字和英文单词
+# 三段 4 位；不带连字符时要同时有字母和数字，免得误伤长数字和英文单词；网址里的编号不算
 _CODE = re.compile(
-    rf"(?<![A-Za-z0-9_-])(?:{_C}{{4}}-{_C}{{4}}-{_C}{{4}}|(?=[a-z]*\d)(?=\d*[a-z]){_C}{{12}})(?![A-Za-z0-9_-])", re.A | re.I)
+    rf"(?<![A-Za-z0-9_/-])(?:{_C}{{4}}-{_C}{{4}}-{_C}{{4}}|(?=[a-z]*\d)(?=\d*[a-z]){_C}{{12}})(?![A-Za-z0-9_-])", re.A | re.I)
 _URL = re.compile(r"(?:https?://|(?:pan|yun)\.(?:baidu|quark)\.\w+/)[^\s，。；、）)」\"']+", re.I)
 _PASSCODE = re.compile(r"((?:提取|访问|兑换)码|密码|pwd)(\s*[:：=为是]?\s*)[A-Za-z0-9]{4,}", re.I)
 

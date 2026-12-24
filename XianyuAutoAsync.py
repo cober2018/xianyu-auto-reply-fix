@@ -19001,9 +19001,7 @@ class XianyuLive:
                     f"(direction={message_direction}, contentType={content_type})"
                 )
             else:
-                masked = hide_credentials(send_message)
-                if masked != send_message:
-                    send_message = masked
+                if hide_credentials(send_message) != send_message:  # 后面照用原文，只有存库和日志会打码
                     self._create_tracked_task(self._send_ops_alert(
                         f"credential_leak:{chat_id}", "买家在聊天里贴出了 API Key 或兑换码，请人工核对，作废旧的再重发。"))
                 logger.info(f"[{msg_time}] 【收到】用户: {send_user_name} (ID: {send_user_id}), 商品({item_id}): {send_message}")

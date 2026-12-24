@@ -15,6 +15,7 @@ import threading
 from typing import List, Dict, Optional
 from loguru import logger
 from db_manager import db_manager
+from utils.redact import hide_credentials
 
 
 class AIReplyEngine:
@@ -561,7 +562,7 @@ class AIReplyEngine:
                 INSERT INTO ai_conversations 
                 (cookie_id, chat_id, user_id, item_id, role, content, intent)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (cookie_id, chat_id, user_id, item_id, role, content, intent))
+                ''', (cookie_id, chat_id, user_id, item_id, role, hide_credentials(content), intent))
                 db_manager.conn.commit()
                 
                 # 获取刚插入记录的created_at
