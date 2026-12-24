@@ -5451,7 +5451,8 @@ Cookie数量: {cookie_count}
 
     def update_delivery_rule(self, rule_id: int, keyword: str = None, card_id: int = None,
                            delivery_count: int = None, enabled: bool = None,
-                           description: str = None, user_id: int = None):
+                           description: str = None, user_id: int = None,
+                           account_id: str = None, item_id: str = None):
         """更新发货规则（支持用户隔离）"""
         with self.lock:
             try:
@@ -5483,6 +5484,12 @@ Cookie数量: {cookie_count}
                 if description is not None:
                     update_fields.append("description = ?")
                     params.append(description)
+
+                if bool(account_id) != bool(item_id):
+                    raise ValueError("绑定商品时，账号和商品编号都要写")
+                if item_id:
+                    update_fields += ["account_id = ?", "item_id = ?"]
+                    params += [account_id, item_id]
 
                 if not update_fields:
                     return True  # 没有需要更新的字段

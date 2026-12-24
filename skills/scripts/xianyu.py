@@ -13,7 +13,8 @@
   xianyu buyer <订单ID>                买家固定短码和报单信息，不含昵称和真实编号
 
 做（先不带 --yes 看计划，用户同意后再加 --yes 执行；都要写 --account 和 --by 谁在操作，都会留操作记录）
-  xianyu publish --title T --desc-file F --price P --image A.png [--image B.png]
+  xianyu publish --file 商品.json       上架。不带 --yes 会真的走到提交前一步：传图、拼内容、核对，只是不提交
+  xianyu edit <商品ID> --file 商品.json  改在售商品：图文、规格、价格、库存整套换成文件里的
   xianyu price <商品ID> <新价格>
   xianyu send <会话ID> <买家ID> <内容>
   xianyu send-order <订单ID> --purpose 用途 [--private] [--resend 原因]
@@ -23,8 +24,11 @@
   xianyu rule-add <关键词> <发货内容ID> [--paid 金额] [--item 商品]
                                       新规则默认停用；--paid 只在实付正好等于它时发货；--item 只管这一件商品
   xianyu rule-on <规则ID> / rule-off <规则ID>
+  xianyu rule-bind <规则ID> <商品ID>    让规则只管这一件商品，不再按标题匹配
   xianyu login                        打开扫码窗口，返回二维码图片；再用 status 看结果
 
+商品.json：{"text": "正文.txt（第一行是标题）", "images": ["1.png"], "specs": [["规格名", "价格", 库存]], "category": "电子资料"}
+只有一个价格时 specs 换成 "price" 和 "stock"。文件路径相对 商品.json。
 输出都是 JSON。
 退出码：0 成功；1 失败；2 服务连不上；3 后台拒绝访问；4 只是计划，还没执行；5 不确定做没做成，先核对，不要重做；6 以前做过，这次没做。
 """
@@ -39,7 +43,7 @@ import xianyu_api as api
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path.home() / ".config" / "xianyu-skill"
 PAGE_GAP = 15  # 同一个账号两次上架或改商品至少隔几分钟
-PAGE_ACTIONS = ("上架", "改价")
+PAGE_ACTIONS = ("上架", "改商品", "改价")
 UNFINISHED = ("进行中", "中断，待核对", "不确定")
 OP = {}  # 正在进行的改动，结束时补上「结果」
 
@@ -181,6 +185,50 @@ def send_order(a):
     out({"ok": True, "sent": note})
 
 
+def load_listing(path):
+    """读 商品.json，返回 (接口参数, 给人看的摘要)。"""
+    path = Path(path)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    text = (path.parent / spec["text"]).read_text(encoding="utf-8").strip()
+    images = [(path.parent / i) for i in spec["images"]]
+    missing = [str(i) for i in images if not i.is_file()]
+    if missing or not images:
+        out({"ok": False, "error": "图片不存在", "images": missing}, 1)
+    body = {"title": text.split("\n")[0].strip(), "description": text, "delivery_method": "无需邮寄", "exact": True,
+            "fixed_category": spec.get("category", "电子资料"),
+            "images": [{"filename": i.name, "content_type": mimetypes.guess_type(i.name)[0] or "image/png",
+                        "base64": base64.b64encode(i.read_bytes()).decode()} for i in images]}
+    if spec.get("specs"):
+        body["sku_config"] = {
+            "enabled": True,
+            "properties": [{"name": "版本", "type": "custom", "support_image": True,
+                            "values": [{"value": name} for name, _, _ in spec["specs"]]}],
+            "items": [{"values": [name], "price": price, "quantity": stock} for name, price, stock in spec["specs"]]}
+        prices = "；".join(f"{name} {price}/{stock}" for name, price, stock in spec["specs"])
+    else:
+        body.update(price=float(spec["price"]), quantity=int(spec.get("stock", 999)))
+        prices = f"价格 {spec['price']}/{body['quantity']}"
+    mark = hashlib.sha256(text.encode()).hexdigest()[:8]
+    return body, f"{body['title']}；{prices}；图 {len(images)} 张；正文 {len(text)} 字（{mark}）"
+
+
+def publish(a, item_id=None):
+    body, summary = load_listing(a.file)
+    body.update(account_id=a.account, item_id=item_id)
+    action, plan = "改商品" if item_id else "上架", {"账号": a.account, "内容": summary, "正文": body["description"]}
+    if item_id:
+        plan["商品"] = item_id
+    if not a.yes and a.account and (a.by or "").strip():
+        plan["将要提交"] = call(a, "POST", "/product-publish", {**body, "dry_run": True})["payload"]
+    confirm(a, action, plan, item_id=item_id, after=summary)
+    result = call(a, "POST", "/product-publish", body)
+    done = item_id or result.get("published_item_id")
+    if not done:
+        out({"ok": None, "error": "提交成功但没拿到商品编号，先看在售列表，不要重发"}, 5)
+    OP["item_id"] = done
+    out({"ok": True, "item_id": done, "next": "过约 5 分钟再打开商品页核对"})
+
+
 def rule_set(a, enabled):
     rule = next((r for r in call(a, "GET", "/delivery-rules") if r["id"] == a.id), None)
     if not rule:
@@ -196,6 +244,21 @@ def rule_set(a, enabled):
     out({"ok": done, "rule": pick([now], "id", "keyword", "enabled")[0], **({} if done else {"error": "规则状态没有变"})}, not done)
 
 
+def rule_bind(a):
+    rule = next((r for r in call(a, "GET", "/delivery-rules") if r["id"] == a.id), None)
+    items = call(a, "POST", "/items/get-all-from-account", {"cookie_id": a.account, "sync_details": False})["items"] if a.account else []
+    item = next((i for i in items if str(i["id"]) == a.item), None)
+    if not rule or not item:
+        out({"ok": False, "error": "没有这条规则，或这件商品不在这个账号的在售列表里"}, 1)
+    confirm(a, "规则绑定商品", {"规则": rule["keyword"], "商品": f"{a.item} {item['title']}"}, item_id=a.item,
+            before=f"规则 {a.id} 绑定 {rule.get('item_id') or '无，按标题匹配'}", after=f"规则 {a.id} 绑定 {a.item}")
+    body = {k: rule.get(k) for k in ("keyword", "card_id", "delivery_count", "description", "enabled")}
+    call(a, "PUT", f"/delivery-rules/{a.id}", {**body, "account_id": a.account, "item_id": a.item})
+    now = next(r for r in call(a, "GET", "/delivery-rules") if r["id"] == a.id)
+    done = (now.get("account_id"), now.get("item_id"), now["enabled"]) == (a.account, a.item, rule["enabled"])
+    out({"ok": done, "rule": pick([now], "id", "keyword", "item_id", "enabled")[0], **({} if done else {"error": "没有绑上"})}, not done)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     common = argparse.ArgumentParser(add_help=False)
@@ -207,14 +270,13 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True, metavar="命令")
     c = {n: sub.add_parser(n, parents=[common]) for n in (
         "status items orders chats messages cards rules logs publish price send deliver "
-        "card-add rule-add rule-on rule-off login history buyer send-order").split()}
+        "card-add rule-add rule-on rule-off login history buyer send-order edit rule-bind").split()}
     c["items"].add_argument("--history", action="store_true")
     c["orders"].add_argument("--pending", action="store_true")
     c["messages"].add_argument("chat")
-    for f in ("--title", "--desc-file", "--price"):
-        c["publish"].add_argument(f, required=True)
-    c["publish"].add_argument("--image", action="append", required=True)
-    c["publish"].add_argument("--category")
+    c["edit"].add_argument("item")
+    for n in ("publish", "edit"):
+        c[n].add_argument("--file", required=True)
     c["price"].add_argument("item"); c["price"].add_argument("price", type=float)
     c["send"].add_argument("chat"); c["send"].add_argument("buyer"); c["send"].add_argument("text")
     c["deliver"].add_argument("order")
@@ -226,6 +288,7 @@ def main():
     c["buyer"].add_argument("order"); c["send-order"].add_argument("order")
     c["send-order"].add_argument("--purpose", required=True); c["send-order"].add_argument("--resend")
     c["send-order"].add_argument("--private", action="store_true")
+    c["rule-bind"].add_argument("id", type=int); c["rule-bind"].add_argument("item")
     c["rule-on"].add_argument("id", type=int); c["rule-off"].add_argument("id", type=int)
     a = p.parse_args()
     global ARGS
@@ -291,19 +354,8 @@ def main():
              "publishes": pick(call(a, "GET", f"/publish-logs?page_size={a.limit}").get("list") or [],
                                "id", "account_id", "title", "price", "status", "item_id", "error_message", "created_at")})
 
-    if a.cmd == "publish":
-        cid, price = account(a), float(a.price)
-        desc = Path(a.desc_file).read_text(encoding="utf-8").strip()
-        images = [Path(i) for i in a.image]
-        missing = [str(i) for i in images if not i.is_file()]
-        if missing or price <= 0:
-            out({"ok": False, "error": "图片不存在或价格不对", "images": missing}, 1)
-        confirm(a, "上架", {"账号": cid, "标题": a.title, "价格": price, "描述": desc, "图片": [str(i) for i in images]},
-                after=f"{a.title}；价格 {price}；图 {len(images)} 张；正文 {len(desc)} 字")
-        out({"ok": True, "result": call(a, "POST", "/product-publish", {
-            "account_id": cid, "title": a.title, "description": desc, "price": price, "category": a.category,
-            "images": [{"filename": i.name, "content_type": mimetypes.guess_type(i.name)[0] or "image/png",
-                        "base64": base64.b64encode(i.read_bytes()).decode()} for i in images]})})
+    if a.cmd in ("publish", "edit"):
+        publish(a, getattr(a, "item", None))
 
     if a.cmd == "price":
         cid = account(a)
@@ -338,6 +390,9 @@ def main():
 
     if a.cmd in ("rule-on", "rule-off"):
         rule_set(a, a.cmd == "rule-on")
+
+    if a.cmd == "rule-bind":
+        rule_bind(a)
 
     if a.cmd == "login":
         cid = account(a)

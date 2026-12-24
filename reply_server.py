@@ -9730,7 +9730,9 @@ def update_delivery_rule(rule_id: int, rule_data: dict, current_user: Dict[str, 
             delivery_count=rule_data.get('delivery_count', 1),
             enabled=rule_data.get('enabled', True),
             description=rule_data.get('description'),
-            user_id=user_id
+            user_id=user_id,
+            account_id=rule_data.get('account_id'),
+            item_id=rule_data.get('item_id')
         )
         if success:
             return {"message": "发货规则更新成功"}
@@ -9946,6 +9948,7 @@ class ProductSinglePublishRequest(BaseModel):
     fixed_category: Optional[str] = None
     exact: bool = False
     item_id: Optional[str] = None  # 写了就是改这件在售商品
+    dry_run: bool = False
 
 
 def _parse_optional_non_negative_float(value: Any, field_label: str) -> Optional[float]:
@@ -10224,6 +10227,7 @@ async def _publish_product_to_account(
     fixed_category: Optional[str] = None,
     exact: bool = False,
     item_id: Optional[str] = None,
+    dry_run: bool = False,
 ) -> Dict[str, Any]:
     from utils.item_publisher import ItemPublisher
 
@@ -10296,7 +10300,11 @@ async def _publish_product_to_account(
                 fixed_category=fixed_category,
                 exact=exact,
                 item_id=item_id,
+                dry_run=dry_run,
             )
+            if dry_run:
+                db_manager.update_publish_log(created_log_id, status='dry_run')
+                return {"success": True, **publish_result}
             latest_cookies_str = publisher.cookies_str
             published_item_id = item_id or publisher.extract_published_item_id(publish_result)
 
@@ -10621,6 +10629,7 @@ async def publish_product_json(
         fixed_category=request.fixed_category,
         exact=request.exact,
         item_id=request.item_id,
+        dry_run=request.dry_run,
     )
 
 

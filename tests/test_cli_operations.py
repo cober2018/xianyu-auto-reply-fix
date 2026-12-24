@@ -138,3 +138,47 @@ def test_history_filters(cli):
     cli("price", "100", "9.9", *WHO)
     assert cli("history", "--item", "100")[1]["total"] == 1
     assert cli("history", "--item", "999")[1]["total"] == 0
+
+
+@pytest.fixture
+def listing(tmp_path):
+    (tmp_path / "t.txt").write_text("示例标题\n第二行", encoding="utf-8")
+    (tmp_path / "1.png").write_bytes(b"x")
+    path = tmp_path / "item.json"
+    path.write_text(json.dumps({"text": "t.txt", "images": ["1.png"], "specs": [["样本", "0.01", 999], ["全套", "39.9", 5]]}))
+    return str(path)
+
+
+def test_publish_first_shows_what_would_be_submitted(cli, listing):
+    cli.answers["/product-publish"] = (200, {"success": True, "dry_run": True, "payload": {"x": 1}})
+    code, data = cli("publish", "--file", listing, *WHO)
+    assert code == 4 and data["plan"]["将要提交"] == {"x": 1}
+    [(_, body)] = cli.sent
+    assert body["dry_run"] and body["exact"] and body["title"] == "示例标题" and body["description"] == "示例标题\n第二行"
+    assert [i["price"] for i in body["sku_config"]["items"]] == ["0.01", "39.9"]
+
+
+def test_publish_records_the_new_item(cli, listing):
+    cli.answers["/product-publish"] = (200, {"success": True, "published_item_id": "300"})
+    assert cli("publish", "--file", listing, *WHO, "--yes")[0] == 0
+    [row] = cli.db.list_op_logs(item_id="300")
+    assert row["result"] == "成功" and "样本 0.01/999" in row["after"] and "第二行" not in row["after"]
+
+
+def test_publish_without_item_id_is_uncertain(cli, listing):
+    assert cli("publish", "--file", listing, *WHO, "--yes")[0] == 5
+
+
+def test_edit_targets_the_given_item(cli, listing):
+    assert cli("edit", "100", "--file", listing, *WHO, "--yes")[0] == 0
+    assert cli.sent[0][1]["item_id"] == "100" and results(cli) == [("改商品", "成功")]
+
+
+def test_rule_bind_keeps_everything_else(cli):
+    row = {"id": 7, "keyword": "示例", "card_id": 1, "delivery_count": 1, "description": "实付=0.01", "enabled": False}
+    cli.answers["/delivery-rules"] = (200, [row])
+    cli.answers["/items/get-all-from-account"] = (200, {"items": [{"id": "100", "title": "示例"}]})
+    cli("rule-bind", "7", "100", *WHO, "--yes")
+    path, body = next(x for x in cli.sent if x[0] == "/delivery-rules/7")
+    assert body == {**{k: v for k, v in row.items() if k != "id"}, "account_id": "acc", "item_id": "100"}
+    assert cli("rule-bind", "7", "999", *WHO, "--yes")[0] == 1

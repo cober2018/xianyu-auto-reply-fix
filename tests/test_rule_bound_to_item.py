@@ -49,3 +49,11 @@ def test_binding_is_listed_and_survives_edits(db):
     db.update_delivery_rule(bound, enabled=False, user_id=1)
     [row] = db.get_all_delivery_rules(1)
     assert (row["account_id"], row["item_id"], row["enabled"]) == ("a", "1", False)
+
+
+def test_existing_rule_can_be_bound(db):
+    old = rule(db, "样本")
+    db.update_delivery_rule(old, user_id=1, account_id="a", item_id="1")
+    assert spec(db, "样本", "a", "1") == [old] and spec(db, "样本", "b", "2") == []
+    with pytest.raises(ValueError):
+        db.update_delivery_rule(old, user_id=1, item_id="2")

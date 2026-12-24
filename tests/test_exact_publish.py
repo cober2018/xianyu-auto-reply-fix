@@ -118,3 +118,9 @@ def test_first_line_must_be_the_title(run):
     with pytest.raises(ValueError, match="第一行"):
         run(title="别的标题")
     assert submitted(run.calls) == []
+
+
+def test_dry_run_stops_right_before_submitting(run):
+    calls = run(dry_run=True)
+    assert [c[0] for c in calls].count("upload") == 2
+    assert not [name for name, _ in calls if "idleitem.publish" in name or "idleitem.edit" in name]

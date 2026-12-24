@@ -468,9 +468,11 @@ class ItemPublisher:
         fixed_category: Optional[str] = None,
         exact: bool = False,
         item_id: Optional[str] = None,
+        dry_run: bool = False,
     ) -> Dict[str, Any]:
         """exact：和网页发布页提交的内容一致，文案一字不改，提交前逐项核对，和给定的不一致就不发。
         item_id：改这件在售商品，图文、规格、价格、库存整套换成给定的。
+        dry_run：图片照传、内容照拼、照核对，只是不提交，返回将要提交的内容。
         """
         if item_id and not exact:
             raise ValueError("改商品只支持精确模式")
@@ -552,6 +554,9 @@ class ItemPublisher:
                 publish_data["itemId"] = str(item_id)
             self._check_before_submit(publish_data, raw_desc, raw_desc, len(images), current_price,
                                       normalized_sku_config, delivery_choice, fixed_category)
+
+        if dry_run:
+            return {"dry_run": True, "payload": {**publish_data, "itemAddrDTO": "账号默认地址"}}
 
         publish_res = await self._post_mtop(
             api_name="mtop.idle.pc.idleitem.edit" if item_id else "mtop.idle.pc.idleitem.publish",
