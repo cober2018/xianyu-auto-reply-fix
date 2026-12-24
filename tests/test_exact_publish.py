@@ -1,6 +1,7 @@
 """上架：图片走 Chrome、类目固定、文案不改、提交前核对。"""
 import asyncio
 import base64
+import copy
 import io
 import json
 
@@ -16,6 +17,11 @@ SPECS = {"enabled": True, "properties": [{"name": "版本", "type": "custom", "v
 
 
 POI = {"poi": "示例地点", "poiId": "P1", "latitude": "30.1", "longitude": "120.2", "city": "示例", "prov": "示例", "area": "示例区", "divisionId": 1}
+
+
+CATEGORIES = [{"catName": "别的", "channelCatName": "别的", "channelCat1Name": "书", "channelCatId": "1", "isClicked": "1"},
+              {"catName": "笔记-电子资料", "channelCatName": "电子资料", "channelCat1Name": "笔记", "channelCatId": "2"},
+              {"catName": "音像和电子资料-电子资料", "channelCatName": "电子资料", "channelCat1Name": "音像和电子资料", "channelCatId": "3"}]
 
 
 def png():
@@ -36,8 +42,9 @@ def run(monkeypatch, tmp_path):
 
     async def post(self, api_name, payload, **kwargs):
         calls.append((api_name, payload))
-        if "recommend" in api_name:  # 闲鱼什么类目都没推荐
-            return {"ret": ["SUCCESS::ok"], "data": {"categoryPredictResult": {}, "cardList": []}}
+        if "recommend" in api_name:  # 推荐的是别的类目，要用的排在后面，还有一个同名的旧类目
+            return {"ret": ["SUCCESS::ok"], "data": {"categoryPredictResult": {}, "cardList": [
+                {"cardData": {"propertyName": "分类", "valuesList": copy.deepcopy(CATEGORIES)}}]}}
         if "poi" in api_name:
             return {"ret": ["SUCCESS::ok"], "data": {"selectedPoi": POI}}
         return {"ret": ["SUCCESS::ok"], "data": {"supportSkuOrInventory": True, "itemId": "1"}}
@@ -76,6 +83,7 @@ def test_everything_given_is_submitted_unchanged(run):
     assert sent["itemProperties"][0]["propertyValues"] == [{"propertyValue": "样本"}, {"propertyValue": "全套"}, {}]
     assert [(p["enable"], p["serviceCode"]) for p in sent["userRightsProtocols"]] == [
         (False, "FAST_DELIVERY_48_HOUR"), (False, "FAST_DELIVERY_24_HOUR"), (False, "NONCONFORMITY_FREE_REFUND")]
+    assert sent["itemCatDTO"]["channelCatId"] == "3" and sent["itemLabelExtList"][0]["channelCateId"] == "3"
     assert sent["itemCatDTO"]["catName"] == "电子资料" and sent["itemLabelExtList"][0]["text"] == "电子资料"
     assert [(s["priceInCent"], s["quantity"]) for s in sent["itemSkuList"]] == [("1", 999), ("3990", 5)]
 
@@ -89,6 +97,13 @@ def test_mismatch_is_never_submitted(run, monkeypatch):
         return payload
     monkeypatch.setattr(ItemPublisher, "_build_publish_payload", changed)
     with pytest.raises(ValueError, match="价格"):
+        run()
+    assert submitted(run.calls) == []
+
+
+def test_retired_category_is_never_submitted(run, monkeypatch):
+    monkeypatch.setitem(CATEGORIES[2], "channelCatName", "已改名")
+    with pytest.raises(ValueError, match="当前返回的类目里没有"):
         run()
     assert submitted(run.calls) == []
 

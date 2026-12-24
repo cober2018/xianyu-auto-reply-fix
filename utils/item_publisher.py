@@ -19,7 +19,8 @@ DEFAULT_PUBLISH_QUANTITY = 999
 PUBLISH_QUANTITY_MAX = 9999
 PREFERRED_CATEGORY_IDS = ("50023914",)
 # 可以指定的固定类目，编号取自网页发布页
-FIXED_CATEGORIES = {"电子资料": {"catId": "50023914", "catName": "电子资料", "channelCatId": "202036301"}}
+# 名称 -> 闲鱼类目的第一级。编号不写死：闲鱼会废弃旧编号，每次都从它当前返回的类目里找
+FIXED_CATEGORIES = {"电子资料": "音像和电子资料"}
 PUBLISH_SENSITIVE_REPLACEMENTS = (("直通", "系统进阶"),)
 
 
@@ -613,13 +614,20 @@ class ItemPublisher:
 
     @staticmethod
     def _use_fixed_category(channel_res: Dict[str, Any], name: str) -> Dict[str, str]:
-        """不管闲鱼推荐了什么，都选定这个类目；其他卡片不动。"""
-        fixed = FIXED_CATEGORIES[name]
+        """不管闲鱼推荐了什么，都选定这个类目；其他卡片不动。闲鱼当前没有这个类目就停下。"""
         data = channel_res.setdefault("data", {})
-        cards = [c for c in data.get("cardList") or [] if (c.get("cardData") or {}).get("propertyName") != "分类"]
+        cards = data.get("cardList") or []
+        found = next((value for card in cards if (card.get("cardData") or {}).get("propertyName") == "分类"
+                      for value in card["cardData"].get("valuesList") or []
+                      if value.get("channelCatName") == name and value.get("channelCat1Name") == FIXED_CATEGORIES[name]
+                      and value.get("channelCatId")), None)
+        if not found:
+            raise ValueError(f"闲鱼当前返回的类目里没有「{FIXED_CATEGORIES[name]}-{name}」，没有发布")
+        fixed = {"catId": str(found.get("catId") or "50023914"), "catName": name, "channelCatId": str(found["channelCatId"])}
+        others = [c for c in cards if (c.get("cardData") or {}).get("propertyName") != "分类"]
         data["cardList"] = [{"cardData": {"propertyId": "-10000", "propertyName": "分类",
-                                          "valuesList": [{**fixed, "isClicked": "1"}]}}, *cards]
-        return dict(fixed)
+                                          "valuesList": [{**fixed, "isClicked": "1"}]}}, *others]
+        return fixed
 
     @staticmethod
     def _check_before_submit(payload, title, description, image_count, price, sku_config, delivery_choice, category):
