@@ -16,6 +16,7 @@ from typing import List, Tuple, Dict, Optional, Any
 from urllib.parse import parse_qs, urlparse
 from cryptography.fernet import Fernet, InvalidToken
 from loguru import logger
+from utils.redact import hide_all, hide_credentials
 
 class DBManager:
     """SQLite数据库管理，持久化存储Cookie和关键字"""
@@ -1345,6 +1346,29 @@ Cookie数量: {cookie_count}
         self._execute_sql(cursor, "CREATE INDEX IF NOT EXISTS idx_publish_logs_user_time ON publish_logs(user_id, created_at DESC)")
         self._execute_sql(cursor, "CREATE INDEX IF NOT EXISTS idx_publish_logs_batch ON publish_logs(batch_id)")
         self._execute_sql(cursor, "CREATE INDEX IF NOT EXISTS idx_publish_logs_account_status ON publish_logs(account_id, status, created_at DESC)")
+
+        # 操作记录：只能追加。先写「开始」，做完再写一条「结果」，用 start_id 对上
+        self._execute_sql(cursor, '''
+        CREATE TABLE IF NOT EXISTS op_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            start_id INTEGER,
+            time TEXT NOT NULL,
+            operator TEXT NOT NULL,
+            source TEXT NOT NULL,
+            account_id TEXT,
+            item_id TEXT,
+            order_id TEXT,
+            action TEXT NOT NULL,
+            before TEXT,
+            after TEXT,
+            result TEXT NOT NULL,
+            reason TEXT
+        )
+        ''')
+        self._execute_sql(cursor, "CREATE INDEX IF NOT EXISTS idx_op_logs_item ON op_logs(item_id, id)")
+        for verb in ("UPDATE", "DELETE"):
+            self._execute_sql(cursor, f"CREATE TRIGGER IF NOT EXISTS op_logs_no_{verb.lower()} BEFORE {verb} ON op_logs "
+                                      "BEGIN SELECT RAISE(ABORT, '操作记录只能追加'); END")
 
     def _update_cards_table_constraints(self, cursor):
         """更新cards表的CHECK约束以支持image和yifan_api类型"""
@@ -10852,6 +10876,54 @@ Cookie数量: {cookie_count}
                 self.conn.rollback()
                 return False
 
+    OP_RESULTS = ("开始", "成功", "失败", "不确定", "只试填", "补录")
+
+    def add_op_log(self, operator: str, source: str, action: str, result: str, start_id: int = None,
+                   account_id: str = None, item_id: str = None, order_id: str = None,
+                   before: str = None, after: str = None, reason: str = None, time: str = None) -> int:
+        """追加一条操作记录。写不进去就抛错，让调用方停手。"""
+        if not str(operator or "").strip() or result not in self.OP_RESULTS:
+            raise ValueError("操作记录缺少操作者或结果不对")
+        beijing = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+        texts = [hide_all(str(x))[:2000] if x not in (None, "") else None for x in (before, after, reason)]
+        with self.lock:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute(
+                    "INSERT INTO op_logs (start_id, time, operator, source, account_id, item_id, order_id, action, "
+                    "before, after, result, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (start_id, time or beijing, hide_all(str(operator).strip()), source, account_id, item_id, order_id,
+                     action, texts[0], texts[1], result, texts[2]))
+                self.conn.commit()
+                return cursor.lastrowid
+            except Exception:
+                self.conn.rollback()
+                raise
+
+    def list_op_logs(self, account_id: str = None, item_id: str = None, since: str = None,
+                     until: str = None, limit: int = 100) -> List[Dict[str, Any]]:
+        """按时间倒序；同一次操作的开始和结果合成一条。没有结果的显示「中断，待核对」。"""
+        where, args = ["s.start_id IS NULL"], []
+        for sql, value in (("s.account_id = ?", account_id), ("COALESCE(e.item_id, s.item_id) = ?", item_id),
+                           ("s.time >= ?", since), ("substr(s.time, 1, 10) <= ?", until)):
+            if value:
+                where.append(sql)
+                args.append(value)
+        beijing = datetime.now(timezone(timedelta(hours=8)))
+        recent = (beijing - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+        with self.lock:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                "SELECT s.id, s.time, e.time, s.operator, s.source, s.account_id, COALESCE(e.item_id, s.item_id), s.order_id, "
+                "s.action, COALESCE(e.before, s.before), COALESCE(e.after, s.after), "
+                "CASE WHEN s.result != '开始' THEN s.result WHEN e.id IS NOT NULL THEN e.result "
+                "WHEN s.time > ? THEN '进行中' ELSE '中断，待核对' END, COALESCE(e.reason, s.reason) "
+                "FROM op_logs s LEFT JOIN op_logs e ON e.id = (SELECT MAX(id) FROM op_logs WHERE start_id = s.id) "
+                f"WHERE {' AND '.join(where)} ORDER BY s.time DESC, s.id DESC LIMIT ?", [recent, *args, limit])
+            keys = ("id", "time", "end_time", "operator", "source", "account_id", "item_id", "order_id", "action",
+                    "before", "after", "result", "reason")
+            return [dict(zip(keys, row)) for row in cursor.fetchall()]
+
     def add_publish_log(self, user_id: int, account_id: str, title: str, description: str = None,
                         price: str = None, material_id: int = None, batch_id: str = None,
                         status: str = 'pending', error_message: str = None,
@@ -11044,6 +11116,7 @@ Cookie数量: {cookie_count}
                           extra_json: str = None,
                           created_at: str = None) -> Optional[int]:
         """保存聊天消息"""
+        content, extra_json = hide_credentials(content), hide_credentials(extra_json)
         with self.lock:
             try:
                 cursor = self.conn.cursor()

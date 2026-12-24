@@ -10533,6 +10533,35 @@ def list_publish_logs(
     }
 
 
+class OpLogRequest(BaseModel):
+    operator: str
+    action: str
+    result: str
+    source: str = "命令行"
+    start_id: Optional[int] = None
+    account_id: Optional[str] = None
+    item_id: Optional[str] = None
+    order_id: Optional[str] = None
+    before: Optional[str] = None
+    after: Optional[str] = None
+    reason: Optional[str] = None
+    time: Optional[str] = None
+
+
+@app.post("/op-logs")
+def add_op_log(request: OpLogRequest, current_user: Dict[str, Any] = Depends(require_admin)):
+    try:
+        return {"success": True, "id": db_manager.add_op_log(**request.model_dump())}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/op-logs")
+def list_op_logs(account_id: Optional[str] = None, item_id: Optional[str] = None, since: Optional[str] = None,
+                 until: Optional[str] = None, limit: int = 100, current_user: Dict[str, Any] = Depends(require_admin)):
+    return {"success": True, "list": db_manager.list_op_logs(account_id, item_id, since, until, limit)}
+
+
 @app.delete("/publish-logs/old")
 def clear_old_publish_logs(
     days: int = 30,
