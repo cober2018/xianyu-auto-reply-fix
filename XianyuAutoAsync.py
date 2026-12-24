@@ -15298,28 +15298,12 @@ class XianyuLive:
             }
         }
         await ws.send(json.dumps(msg))
-        current_time = int(time.time() * 1000)
-        msg = {
-            "lwp": "/r/SyncStatus/ackDiff",
-            "headers": {"mid": generate_mid()},
-            "body": [
-                {
-                    "pipeline": "sync",
-                    "tooLong2Tag": "PNM,1",
-                    "channel": "sync",
-                    "topic": "sync",
-                    "highPts": 0,
-                    "pts": current_time * 1000,
-                    "seq": 0,
-                    "timestamp": current_time
-                }
-            ]
-        }
-        await ws.send(json.dumps(msg))
         pending_frames = self._pending_chat_frames.setdefault(ws, [])
         registered = False
         business_ready = False
-        while not (registered and business_ready):
+        # 和网页一样：注册成功后先问服务器同步到哪了，再用它给的位置开始同步；顺序不对服务器就不推消息
+        state_mid, synced = None, False
+        while not (registered and business_ready and synced):
             raw_frame = await ws.recv()
             message = json.loads(raw_frame)
             if not isinstance(message, dict):
@@ -15331,6 +15315,17 @@ class XianyuLive:
                         await self._pause_chat_for_verification('chat_registration')
                     raise InitAuthError('聊天注册被拒绝')
                 registered = True
+                state_mid = generate_mid()
+                await ws.send(json.dumps({"lwp": "/r/SyncStatus/getState", "headers": {"mid": state_mid},
+                                          "body": [{"topic": "sync"}]}))
+                continue
+            if state_mid and str(headers.get('mid') or '') == state_mid:
+                state = message.get('body')
+                if not _send_ack_is_success(message) or not isinstance(state, dict) or 'pts' not in state:
+                    raise InitAuthError('没有拿到消息同步位置')
+                await ws.send(json.dumps({"lwp": "/r/SyncStatus/ackDiff", "headers": {"mid": generate_mid()},
+                                          "body": [state]}))
+                synced = True
                 continue
             if message.get('lwp'):
                 await self._ack_lwp_message(ws, message)
