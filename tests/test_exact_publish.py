@@ -36,7 +36,7 @@ def run(monkeypatch, tmp_path):
         if "recommend" in api_name:  # 闲鱼什么类目都没推荐
             return {"ret": ["SUCCESS::ok"], "data": {"categoryPredictResult": {}, "cardList": []}}
         if "poi" in api_name:
-            return {"ret": ["SUCCESS::ok"], "data": {"commonAddresses": [{"poi": "x"}]}}
+            return {"ret": ["SUCCESS::ok"], "data": {"selectedPoi": {"poi": "示例地点", "latitude": "30.1", "longitude": "120.2"}}}
         return {"ret": ["SUCCESS::ok"], "data": {"supportSkuOrInventory": True, "itemId": "1"}}
 
     monkeypatch.setattr(real_chrome, "upload_image", upload)
@@ -67,6 +67,7 @@ def test_everything_given_is_submitted_unchanged(run):
     whole = "直通标题\n第二行"
     assert sent["itemTextDTO"] == {"title": whole, "desc": whole, "titleDescSeparate": False}
     assert [i["major"] for i in sent["imageInfoDOList"]] == [True, False] and "itemId" not in sent
+    assert sent["itemAddrDTO"]["poiName"] == "示例地点" and sent["itemAddrDTO"]["gps"] == "30.1,120.2"
     assert sent["itemCatDTO"]["catName"] == "电子资料" and sent["itemLabelExtList"][0]["text"] == "电子资料"
     assert [(s["priceInCent"], s["quantity"]) for s in sent["itemSkuList"]] == [("1", 999), ("3990", 5)]
 

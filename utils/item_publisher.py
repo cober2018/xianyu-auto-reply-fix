@@ -550,6 +550,7 @@ class ItemPublisher:
             for index, image in enumerate(publish_data["imageInfoDOList"]):
                 image["major"] = index == 0
             publish_data["userRightsProtocols"] = []
+            publish_data["itemAddrDTO"]["gps"] = f"{location.get('latitude')},{location.get('longitude')}"  # 网页是纬度在前
             if item_id:
                 publish_data["itemId"] = str(item_id)
             self._check_before_submit(publish_data, raw_desc, raw_desc, len(images), current_price,
@@ -801,11 +802,9 @@ class ItemPublisher:
         if not self.is_success_response(result):
             raise RuntimeError(f"获取默认地址失败: {self.extract_error_message(result)}")
 
-        address_list = (
-            result.get("data", {}).get("commonAddresses")
-            if isinstance(result.get("data"), dict)
-            else None
-        ) or []
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        # 闲鱼现在只返回 selectedPoi（账号的默认地点）
+        address_list = data.get("commonAddresses") or [a for a in [data.get("selectedPoi")] if a]
         if not address_list:
             raise RuntimeError("未获取到账号默认地址")
         return address_list[0]

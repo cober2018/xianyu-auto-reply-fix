@@ -18441,6 +18441,20 @@ class XianyuLive:
         except Exception as e:
             logger.error(f"处理聊天消息回复时发生错误: {self._safe_str(e)}")
 
+    def _split_sync_package(self, message_data: dict) -> list:
+        """服务器会把几条消息放进一个包，拆成一条一个，后面的处理只看第一条。"""
+        if not self.is_sync_package(message_data):
+            return [message_data]
+        package = message_data["body"]["syncPushPackage"]
+        return [{**message_data, "body": {**message_data["body"], "syncPushPackage": {**package, "data": [one]}}}
+                for one in package["data"]]
+
+    OLD_MESSAGE_SECONDS = 600
+
+    def _is_old_message(self, create_time_ms: int) -> bool:
+        """重连后补来的旧消息只记录，不自动回复、不触发发货；漏掉的订单由订单巡检处理。"""
+        return bool(create_time_ms) and time.time() - create_time_ms / 1000 > self.OLD_MESSAGE_SECONDS
+
     async def handle_message(self, message_data, websocket, msg_id="unknown"):
         """处理所有类型的消息"""
         # 获取消息大小用于追踪
@@ -18995,6 +19009,9 @@ class XianyuLive:
                     f"[{msg_time}] 【{self.cookie_id}】[{msg_id}] 检测到系统消息(sender=自己ID)，继续执行状态处理 "
                     f"(direction={message_direction}, contentType={content_type})"
                 )
+                if self._is_old_message(create_time):
+                    logger.info(f"【{self.cookie_id}】[{msg_id}] ⏹️ 处理结束（旧消息，不触发发货）")
+                    return
             else:
                 if hide_credentials(send_message) != send_message:  # 后面照用原文，只有存库和日志会打码
                     self._create_tracked_task(self._send_ops_alert(
@@ -19025,6 +19042,10 @@ class XianyuLive:
                     })
                 except Exception as _e:
                     logger.debug(f"保存/推送聊天消息失败: {self._safe_str(_e)}")
+
+                if self._is_old_message(create_time):
+                    logger.info(f"【{self.cookie_id}】[{msg_id}] ⏹️ 处理结束（旧消息，只记录）")
+                    return
 
                 if message_route == 'user_chat':
                     self.last_user_chat_time = time.time()
@@ -19811,12 +19832,13 @@ class XianyuLive:
 
                                     # 处理其他消息
                                     # 使用高性能消息队列系统处理消息，解决消息阻塞问题
-                                    if self.message_queue_enabled and self.message_queue_running:
-                                        # 消息队列模式：快速入队，由工作协程异步处理
-                                        await self._enqueue_message(message_data, websocket, msg_id)
-                                    else:
-                                        # 传统模式：使用追踪的异步任务处理消息
-                                        self._create_tracked_task(self._handle_message_with_semaphore(message_data, websocket, msg_id))
+                                    for part in self._split_sync_package(message_data):
+                                        if self.message_queue_enabled and self.message_queue_running:
+                                            # 消息队列模式：快速入队，由工作协程异步处理
+                                            await self._enqueue_message(part, websocket, msg_id)
+                                        else:
+                                            # 传统模式：使用追踪的异步任务处理消息
+                                            self._create_tracked_task(self._handle_message_with_semaphore(part, websocket, msg_id))
 
                                 except Exception as e:
                                     logger.error(f"处理消息出错: {self._safe_str(e)}")
