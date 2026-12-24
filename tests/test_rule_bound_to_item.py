@@ -57,3 +57,14 @@ def test_existing_rule_can_be_bound(db):
     assert spec(db, "样本", "a", "1") == [old] and spec(db, "样本", "b", "2") == []
     with pytest.raises(ValueError):
         db.update_delivery_rule(old, user_id=1, item_id="2")
+
+
+def test_existing_database_is_upgraded_on_start(tmp_path):
+    path = str(tmp_path / "old.db")
+    old = DBManager(path)
+    kept = rule(old)
+    old.conn.execute("ALTER TABLE delivery_rules DROP COLUMN account_id")
+    old.conn.execute("ALTER TABLE delivery_rules DROP COLUMN item_id")
+    old.conn.commit()
+    old.conn.close()
+    assert plain(DBManager(path), "a", "1") == [kept]

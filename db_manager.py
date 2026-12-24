@@ -1347,6 +1347,12 @@ Cookie数量: {cookie_count}
         self._execute_sql(cursor, "CREATE INDEX IF NOT EXISTS idx_publish_logs_batch ON publish_logs(batch_id)")
         self._execute_sql(cursor, "CREATE INDEX IF NOT EXISTS idx_publish_logs_account_status ON publish_logs(account_id, status, created_at DESC)")
 
+        # 发货规则可以绑定到某个账号的某件商品
+        cursor.execute("PRAGMA table_info(delivery_rules)")
+        if "item_id" not in {column[1] for column in cursor.fetchall()}:
+            self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN account_id TEXT")
+            self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN item_id TEXT")
+
         # 操作记录：只能追加。先写「开始」，做完再写一条「结果」，用 start_id 对上
         self._execute_sql(cursor, '''
         CREATE TABLE IF NOT EXISTS op_logs (
@@ -1686,13 +1692,6 @@ Cookie数量: {cookie_count}
                     self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN last_delivery_date DATE")
                     self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN today_delivery_times INTEGER DEFAULT 0")
                     logger.info("已添加 last_delivery_date 和 today_delivery_times 字段到 delivery_rules 表")
-
-                # 发货规则可以绑定到某个账号的某件商品
-                try:
-                    self._execute_sql(cursor, "SELECT item_id FROM delivery_rules LIMIT 1")
-                except sqlite3.OperationalError:
-                    self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN account_id TEXT")
-                    self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN item_id TEXT")
 
                 # 为notification_channels表添加user_id字段（如果不存在）
                 try:
