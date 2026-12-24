@@ -18941,7 +18941,7 @@ class XianyuLive:
             )
 
             if send_user_id == self.myid and not is_system_message:
-                logger.info(f"[{msg_time}] 【{self.cookie_id}】[{msg_id}] 【手动发出】 商品({item_id}): {send_message}")
+                logger.info(f"[{msg_time}] 【{self.cookie_id}】[{msg_id}] 【手动发出】 商品({item_id}): {len(str(send_message or ''))} 字")
 
                 # Web /api/chat/send 已经做过落库+publish，如果命中去重标记
                 # 说明这是闲鱼对同一条消息的回推，直接跳过避免前端看到两条。

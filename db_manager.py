@@ -5130,7 +5130,6 @@ Cookie数量: {cookie_count}
                     sql = f"UPDATE cards SET {', '.join(update_fields)} WHERE id = ?"
 
                 logger.info(f"[DEBUG DB] 执行SQL: {sql}")
-                logger.info(f"[DEBUG DB] 参数: {params}")
                 self._execute_sql(cursor, sql, params)
 
                 if cursor.rowcount > 0:

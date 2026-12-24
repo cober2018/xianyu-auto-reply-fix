@@ -2956,6 +2956,7 @@ class ChatSendRequest(BaseModel):
     chat_id: str
     to_user_id: str
     message: str
+    private: bool = False  # 内容不落库、不推给前端，用于发 API Key 这类凭证
 
 
 class ChatAvatarQuery(BaseModel):
@@ -14585,6 +14586,10 @@ async def chat_send_message(
             logger.warning(f"客服发送消息被黑名单拦截: cookie_id={cookie_id}, buyer_id={req.to_user_id}, scope={blacklist_hit.get('scope')}")
             return {'success': False, 'blocked': True, 'message': block_message, 'blacklist': blacklist_hit}
 
+        if req.private:  # 回推可能先于下面的标记到达，先标记，免得回推把原文落库
+            from chat_event_hub import self_send_dedup
+            self_send_dedup.mark(cookie_id, req.chat_id, str(getattr(live_instance, 'myid', None) or ''), req.message)
+
         await _run_live_instance_on_manager_loop(
             cookie_id,
             lambda: live_instance.send_msg(
@@ -14600,6 +14605,7 @@ async def chat_send_message(
         try:
             from chat_event_hub import publish_chat_message, self_send_dedup
             myid = getattr(live_instance, 'myid', None) or ''
+            saved_text = '[已发送，内容不保存]' if req.private else req.message
             sender_name = cookie_id
             try:
                 detail = db_manager.get_cookie_details(cookie_id) or {}
@@ -14610,7 +14616,7 @@ async def chat_send_message(
             _msg_id_db = db_manager.save_chat_message(
                 cookie_id=cookie_id, chat_id=req.chat_id,
                 sender_id=str(myid), sender_name=str(sender_name),
-                content=req.message, content_type=1,
+                content=saved_text, content_type=1,
                 image_url=None, item_id=None,
                 direction=1, reply_source='手动',
                 media_url=None, link_url=None, extra_json=None,
@@ -14618,7 +14624,7 @@ async def chat_send_message(
             publish_chat_message(cookie_id, {
                 'msg_id': _msg_id_db, 'chat_id': req.chat_id,
                 'sender_id': str(myid), 'sender_name': str(sender_name),
-                'content': req.message, 'content_type': 1,
+                'content': saved_text, 'content_type': 1,
                 'image_url': None,
                 'item_id': None, 'direction': 1, 'reply_source': '手动',
                 'media_url': None, 'link_url': None, 'extra_json': None,
