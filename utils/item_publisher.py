@@ -549,8 +549,7 @@ class ItemPublisher:
         if exact:
             for index, image in enumerate(publish_data["imageInfoDOList"]):
                 image["major"] = index == 0
-            publish_data["userRightsProtocols"] = []
-            publish_data["itemAddrDTO"]["gps"] = f"{location.get('latitude')},{location.get('longitude')}"  # 网页是纬度在前
+            self._match_web_payload(publish_data, location, editing=bool(item_id))
             if item_id:
                 publish_data["itemId"] = str(item_id)
             self._check_before_submit(publish_data, raw_desc, raw_desc, len(images), current_price,
@@ -580,6 +579,39 @@ class ItemPublisher:
         return publish_res
 
     @staticmethod
+    def _web_address(location: Dict[str, Any]) -> Dict[str, Any]:
+        """网页提交的所在地：纬度在前，省市带「省」「市」。"""
+        def full(name, suffix):
+            name = str(name or "")
+            return name if not name or name.endswith(("省", "市", "区", "州", "盟")) else name + suffix
+
+        prov = str(location.get("prov") or "")
+        return {
+            "area": location.get("area", ""),
+            "city": full(location.get("city"), "市"),
+            "divisionId": location.get("divisionId", 0),
+            "gps": f"{location.get('latitude')},{location.get('longitude')}",
+            "poiId": location.get("poiId", ""),
+            "poiName": location.get("poi", ""),
+            "prov": full(prov, "市" if prov in ("北京", "上海", "天津", "重庆") else "省"),
+        }
+
+    @classmethod
+    def _match_web_payload(cls, payload, location, editing):
+        """其余字段也按网页真实提交的样子写。"""
+        payload["itemAddrDTO"] = cls._web_address(location)
+        payload["userRightsProtocols"] = [] if editing else [
+            {"enable": False, "serviceCode": code}
+            for code in ("FAST_DELIVERY_48_HOUR", "FAST_DELIVERY_24_HOUR", "NONCONFORMITY_FREE_REFUND")]
+        for label in payload["itemLabelExtList"]:
+            label["tbCatId"] = label.get("tbCatId") or None
+        if payload.get("itemSkuList"):
+            payload["quantity"] = "1"  # 库存写在每个规格里
+            for prop in payload["itemProperties"]:
+                prop["propertyValues"] = [{k: v for k, v in value.items() if v is not None}
+                                          for value in prop["propertyValues"]] + [{}]
+
+    @staticmethod
     def _use_fixed_category(channel_res: Dict[str, Any], name: str) -> Dict[str, str]:
         """不管闲鱼推荐了什么，都选定这个类目；其他卡片不动。"""
         fixed = FIXED_CATEGORIES[name]
@@ -600,6 +632,7 @@ class ItemPublisher:
             ("正文", text["desc"] == description),
             ("图片", len(payload["imageInfoDOList"]) == image_count and all(i["url"] for i in payload["imageInfoDOList"])),
             ("类目", not category or payload["itemCatDTO"]["catName"] == category),
+            ("所在地", bool(payload["itemAddrDTO"]["poiId"] and payload["itemAddrDTO"]["poiName"])),
             ("运费", delivery_choice != "无需邮寄" or payload["itemPostFeeDTO"].get("templateId") == "0"),
             ("规格、价格和库存", [(tuple(p["valueText"] for p in r["propertyList"]), r["priceInCent"], r["quantity"])
                           for r in payload["itemSkuList"]] == skus(sku_config["items"]) if sku_config

@@ -15,6 +15,9 @@ SPECS = {"enabled": True, "properties": [{"name": "版本", "type": "custom", "v
          "items": [{"values": ["样本"], "price": 0.01, "quantity": 999}, {"values": ["全套"], "price": 39.9, "quantity": 5}]}
 
 
+POI = {"poi": "示例地点", "poiId": "P1", "latitude": "30.1", "longitude": "120.2", "city": "示例", "prov": "示例", "area": "示例区", "divisionId": 1}
+
+
 def png():
     out = io.BytesIO()
     Image.new("RGB", (40, 40)).save(out, "PNG")
@@ -36,7 +39,7 @@ def run(monkeypatch, tmp_path):
         if "recommend" in api_name:  # 闲鱼什么类目都没推荐
             return {"ret": ["SUCCESS::ok"], "data": {"categoryPredictResult": {}, "cardList": []}}
         if "poi" in api_name:
-            return {"ret": ["SUCCESS::ok"], "data": {"selectedPoi": {"poi": "示例地点", "latitude": "30.1", "longitude": "120.2"}}}
+            return {"ret": ["SUCCESS::ok"], "data": {"selectedPoi": POI}}
         return {"ret": ["SUCCESS::ok"], "data": {"supportSkuOrInventory": True, "itemId": "1"}}
 
     monkeypatch.setattr(real_chrome, "upload_image", upload)
@@ -67,7 +70,12 @@ def test_everything_given_is_submitted_unchanged(run):
     whole = "直通标题\n第二行"
     assert sent["itemTextDTO"] == {"title": whole, "desc": whole, "titleDescSeparate": False}
     assert [i["major"] for i in sent["imageInfoDOList"]] == [True, False] and "itemId" not in sent
-    assert sent["itemAddrDTO"]["poiName"] == "示例地点" and sent["itemAddrDTO"]["gps"] == "30.1,120.2"
+    assert sent["itemAddrDTO"] == {"poiName": "示例地点", "poiId": "P1", "gps": "30.1,120.2", "city": "示例市", "prov": "示例省",
+                                   "area": "示例区", "divisionId": 1}
+    assert sent["quantity"] == "1" and sent["itemLabelExtList"][0]["tbCatId"] is None
+    assert sent["itemProperties"][0]["propertyValues"] == [{"propertyValue": "样本"}, {"propertyValue": "全套"}, {}]
+    assert [(p["enable"], p["serviceCode"]) for p in sent["userRightsProtocols"]] == [
+        (False, "FAST_DELIVERY_48_HOUR"), (False, "FAST_DELIVERY_24_HOUR"), (False, "NONCONFORMITY_FREE_REFUND")]
     assert sent["itemCatDTO"]["catName"] == "电子资料" and sent["itemLabelExtList"][0]["text"] == "电子资料"
     assert [(s["priceInCent"], s["quantity"]) for s in sent["itemSkuList"]] == [("1", 999), ("3990", 5)]
 
@@ -81,6 +89,13 @@ def test_mismatch_is_never_submitted(run, monkeypatch):
         return payload
     monkeypatch.setattr(ItemPublisher, "_build_publish_payload", changed)
     with pytest.raises(ValueError, match="价格"):
+        run()
+    assert submitted(run.calls) == []
+
+
+def test_no_location_is_never_submitted(run, monkeypatch):
+    monkeypatch.setitem(POI, "poiId", "")
+    with pytest.raises(ValueError, match="所在地"):
         run()
     assert submitted(run.calls) == []
 
