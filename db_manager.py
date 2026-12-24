@@ -10926,11 +10926,11 @@ Cookie数量: {cookie_count}
                 raise
 
     def list_op_logs(self, account_id: str = None, item_id: str = None, since: str = None,
-                     until: str = None, limit: int = 100) -> List[Dict[str, Any]]:
+                     until: str = None, limit: int = 100, order_id: str = None) -> List[Dict[str, Any]]:
         """按时间倒序；同一次操作的开始和结果合成一条。没有结果的显示「中断，待核对」。"""
         where, args = ["s.start_id IS NULL"], []
         for sql, value in (("s.account_id = ?", account_id), ("COALESCE(e.item_id, s.item_id) = ?", item_id),
-                           ("s.time >= ?", since), ("substr(s.time, 1, 10) <= ?", until)):
+                           ("s.order_id = ?", order_id), ("s.time >= ?", since), ("substr(s.time, 1, 10) <= ?", until)):
             if value:
                 where.append(sql)
                 args.append(value)
