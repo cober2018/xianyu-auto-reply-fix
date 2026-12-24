@@ -5077,7 +5077,8 @@ class XianyuLive:
             if not title:
                 return ''
             rules = db_manager.get_delivery_rules_by_keyword(
-                title, user_id=self.user_id, only_non_multi_spec=True) or []
+                title, user_id=self.user_id, only_non_multi_spec=True,
+                account_id=self.cookie_id, item_id=item_id) or []
             if len(rules) != 1:
                 return ''  # 零条/多条匹配：链接不确定，宁缺毋滥
             rule = rules[0]
@@ -13923,7 +13924,9 @@ class XianyuLive:
                     spec_name_2,
                     spec_value_2,
                     user_id=self.user_id,
-                    expected_mode='two_spec'
+                    expected_mode='two_spec',
+                    account_id=self.cookie_id,
+                    item_id=item_id
                 )
                 if not delivery_rules:
                     error_message = "两组规格订单未找到匹配的发货规则"
@@ -13943,7 +13946,9 @@ class XianyuLive:
                     spec_name_2,
                     spec_value_2,
                     user_id=self.user_id,
-                    expected_mode='one_spec'
+                    expected_mode='one_spec',
+                    account_id=self.cookie_id,
+                    item_id=item_id
                 )
                 if not delivery_rules:
                     logger.warning(
@@ -13952,7 +13957,9 @@ class XianyuLive:
                     fallback_rules = db_manager.get_delivery_rules_by_keyword(
                         search_text,
                         user_id=self.user_id,
-                        only_non_multi_spec=True
+                        only_non_multi_spec=True,
+                        account_id=self.cookie_id,
+                        item_id=item_id
                     )
                     if not fallback_rules:
                         error_message = "一组规格订单未找到匹配的发货规则"
@@ -13980,7 +13987,9 @@ class XianyuLive:
                 delivery_rules = db_manager.get_delivery_rules_by_keyword(
                     search_text,
                     user_id=self.user_id,
-                    only_non_multi_spec=True
+                    only_non_multi_spec=True,
+                    account_id=self.cookie_id,
+                    item_id=item_id
                 )
                 if not delivery_rules:
                     error_message = "无规格订单未找到匹配的普通发货规则"

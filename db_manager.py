@@ -1687,6 +1687,13 @@ Cookie数量: {cookie_count}
                     self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN today_delivery_times INTEGER DEFAULT 0")
                     logger.info("已添加 last_delivery_date 和 today_delivery_times 字段到 delivery_rules 表")
 
+                # 发货规则可以绑定到某个账号的某件商品
+                try:
+                    self._execute_sql(cursor, "SELECT item_id FROM delivery_rules LIMIT 1")
+                except sqlite3.OperationalError:
+                    self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN account_id TEXT")
+                    self._execute_sql(cursor, "ALTER TABLE delivery_rules ADD COLUMN item_id TEXT")
+
                 # 为notification_channels表添加user_id字段（如果不存在）
                 try:
                     self._execute_sql(cursor, "SELECT user_id FROM notification_channels LIMIT 1")
@@ -5197,11 +5204,15 @@ Cookie数量: {cookie_count}
     # ==================== 自动发货规则方法 ====================
 
     def create_delivery_rule(self, keyword: str, card_id: int, delivery_count: int = 1,
-                           enabled: bool = True, description: str = None, user_id: int = None):
+                           enabled: bool = True, description: str = None, user_id: int = None,
+                           account_id: str = None, item_id: str = None):
         """创建发货规则"""
         with self.lock:
             try:
                 cursor = self.conn.cursor()
+
+                if bool(account_id) != bool(item_id):
+                    raise ValueError("绑定商品时，账号和商品编号都要写")
 
                 if user_id is not None and card_id is not None:
                     self._execute_sql(cursor, '''
@@ -5211,9 +5222,9 @@ Cookie数量: {cookie_count}
                         raise ValueError(f"卡券不存在或无权限访问: {card_id}")
 
                 cursor.execute('''
-                INSERT INTO delivery_rules (keyword, card_id, delivery_count, enabled, description, user_id)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ''', (keyword, card_id, delivery_count, enabled, description, user_id))
+                INSERT INTO delivery_rules (keyword, card_id, delivery_count, enabled, description, user_id, account_id, item_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (keyword, card_id, delivery_count, enabled, description, user_id, account_id, item_id))
                 self.conn.commit()
                 rule_id = cursor.lastrowid
                 logger.info(f"创建发货规则成功: {keyword} -> 卡券ID {card_id} (规则ID: {rule_id})")
@@ -5233,7 +5244,7 @@ Cookie数量: {cookie_count}
                            dr.description, dr.delivery_times, dr.created_at, dr.updated_at,
                            c.name as card_name, c.type as card_type,
                            c.is_multi_spec, c.spec_name, c.spec_value,
-                           c.spec_name_2, c.spec_value_2
+                           c.spec_name_2, c.spec_value_2, dr.account_id, dr.item_id
                     FROM delivery_rules dr
                     LEFT JOIN cards c ON dr.card_id = c.id
                     WHERE dr.user_id = ?
@@ -5245,7 +5256,7 @@ Cookie数量: {cookie_count}
                            dr.description, dr.delivery_times, dr.created_at, dr.updated_at,
                            c.name as card_name, c.type as card_type,
                            c.is_multi_spec, c.spec_name, c.spec_value,
-                           c.spec_name_2, c.spec_value_2
+                           c.spec_name_2, c.spec_value_2, dr.account_id, dr.item_id
                     FROM delivery_rules dr
                     LEFT JOIN cards c ON dr.card_id = c.id
                     ORDER BY dr.created_at DESC
@@ -5269,7 +5280,9 @@ Cookie数量: {cookie_count}
                         'spec_name': row[12],
                         'spec_value': row[13],
                         'spec_name_2': row[14],
-                        'spec_value_2': row[15]
+                        'spec_value_2': row[15],
+                        'account_id': row[16],
+                        'item_id': row[17]
                     })
 
                 return rules
@@ -5277,7 +5290,17 @@ Cookie数量: {cookie_count}
                 logger.error(f"获取发货规则列表失败: {e}")
                 return []
 
-    def get_delivery_rules_by_keyword(self, keyword: str, user_id: int = None, only_non_multi_spec: bool = False):
+    # 绑了商品的规则只认那一件；这件商品有绑定规则（哪怕停用）时，不再按标题去碰别的规则
+    _RULE_MATCH = """AND ((dr.item_id = ? AND dr.account_id = ?) OR (dr.item_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM delivery_rules b WHERE b.item_id = ? AND b.account_id = ?)
+                    AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')))"""
+
+    @staticmethod
+    def _rule_match_args(keyword: str, account_id: Optional[str], item_id: Optional[str]) -> list:
+        return [item_id, account_id, item_id, account_id, keyword, keyword]
+
+    def get_delivery_rules_by_keyword(self, keyword: str, user_id: int = None, only_non_multi_spec: bool = False,
+                                      account_id: str = None, item_id: str = None):
         """根据关键字获取匹配的发货规则
 
         Args:
@@ -5288,6 +5311,7 @@ Cookie数量: {cookie_count}
         with self.lock:
             try:
                 cursor = self.conn.cursor()
+                match_args = self._rule_match_args(keyword, account_id, item_id)
                 non_multi_filter = "AND (c.is_multi_spec = 0 OR c.is_multi_spec IS NULL)" if only_non_multi_spec else ""
                 # 使用更灵活的匹配方式：既支持商品内容包含关键字，也支持关键字包含在商品内容中
                 if user_id is not None:
@@ -5301,7 +5325,7 @@ Cookie数量: {cookie_count}
                     FROM delivery_rules dr
                     LEFT JOIN cards c ON dr.card_id = c.id
                     WHERE dr.enabled = 1 AND c.enabled = 1 AND dr.user_id = ?
-                    AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')
+                    {self._RULE_MATCH}
                     {non_multi_filter}
                     ORDER BY
                         CASE
@@ -5309,7 +5333,7 @@ Cookie数量: {cookie_count}
                             ELSE LENGTH(dr.keyword) / 2
                         END DESC,
                         dr.id ASC
-                    ''', (user_id, keyword, keyword, keyword))
+                    ''', (user_id, *match_args, keyword))
                 else:
                     cursor.execute(f'''
                     SELECT dr.id, dr.keyword, dr.card_id, dr.delivery_count, dr.enabled,
@@ -5321,7 +5345,7 @@ Cookie数量: {cookie_count}
                     FROM delivery_rules dr
                     LEFT JOIN cards c ON dr.card_id = c.id
                     WHERE dr.enabled = 1 AND c.enabled = 1
-                    AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')
+                    {self._RULE_MATCH}
                     {non_multi_filter}
                     ORDER BY
                         CASE
@@ -5329,7 +5353,7 @@ Cookie数量: {cookie_count}
                             ELSE LENGTH(dr.keyword) / 2
                         END DESC,
                         dr.id ASC
-                    ''', (keyword, keyword, keyword))
+                    ''', (*match_args, keyword))
 
                 rules = []
                 for row in cursor.fetchall():
@@ -6158,7 +6182,7 @@ Cookie数量: {cookie_count}
 
     def get_delivery_rules_by_keyword_and_spec(self, keyword: str, spec_name: str = None, spec_value: str = None,
                                                spec_name_2: str = None, spec_value_2: str = None, user_id: int = None,
-                                               expected_mode: str = None):
+                                               expected_mode: str = None, account_id: str = None, item_id: str = None):
         """根据关键字和规格信息获取匹配的发货规则（支持双规格）
 
         Args:
@@ -6174,6 +6198,7 @@ Cookie数量: {cookie_count}
             try:
                 cursor = self.conn.cursor()
 
+                match_args = self._rule_match_args(keyword, account_id, item_id)
                 # 构建user_id过滤条件
                 user_filter = "AND dr.user_id = ?" if user_id is not None else ""
 
@@ -6214,7 +6239,7 @@ Cookie数量: {cookie_count}
                     FROM delivery_rules dr
                     LEFT JOIN cards c ON dr.card_id = c.id
                     WHERE dr.enabled = 1 AND c.enabled = 1 {user_filter}
-                    AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')
+                    {self._RULE_MATCH}
                     AND c.is_multi_spec = 1
                     AND REPLACE(REPLACE(LOWER(TRIM(COALESCE(c.spec_name, ''))), ' ', ''), '　', '') = ?
                     AND REPLACE(REPLACE(LOWER(TRIM(COALESCE(c.spec_value, ''))), ' ', ''), '　', '') = ?
@@ -6228,10 +6253,10 @@ Cookie数量: {cookie_count}
                         dr.delivery_times ASC
                     '''
                     if user_id is not None:
-                        params = [user_id, keyword, keyword, normalized_spec_name, normalized_spec_value,
+                        params = [user_id, *match_args, normalized_spec_name, normalized_spec_value,
                                   normalized_spec_name_2, normalized_spec_value_2, keyword]
                     else:
-                        params = [keyword, keyword, normalized_spec_name, normalized_spec_value,
+                        params = [*match_args, normalized_spec_name, normalized_spec_value,
                                   normalized_spec_name_2, normalized_spec_value_2, keyword]
                 else:
                     sql = f'''
@@ -6244,7 +6269,7 @@ Cookie数量: {cookie_count}
                     FROM delivery_rules dr
                     LEFT JOIN cards c ON dr.card_id = c.id
                     WHERE dr.enabled = 1 AND c.enabled = 1 {user_filter}
-                    AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')
+                    {self._RULE_MATCH}
                     AND c.is_multi_spec = 1
                     AND REPLACE(REPLACE(LOWER(TRIM(COALESCE(c.spec_name, ''))), ' ', ''), '　', '') = ?
                     AND REPLACE(REPLACE(LOWER(TRIM(COALESCE(c.spec_value, ''))), ' ', ''), '　', '') = ?
@@ -6258,9 +6283,9 @@ Cookie数量: {cookie_count}
                         dr.delivery_times ASC
                     '''
                     if user_id is not None:
-                        params = [user_id, keyword, keyword, normalized_spec_name, normalized_spec_value, keyword]
+                        params = [user_id, *match_args, normalized_spec_name, normalized_spec_value, keyword]
                     else:
-                        params = [keyword, keyword, normalized_spec_name, normalized_spec_value, keyword]
+                        params = [*match_args, normalized_spec_name, normalized_spec_value, keyword]
 
                 cursor.execute(sql, params)
 

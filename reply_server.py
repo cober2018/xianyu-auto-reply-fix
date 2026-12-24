@@ -9684,7 +9684,9 @@ def create_delivery_rule(rule_data: dict, current_user: Dict[str, Any] = Depends
             delivery_count=rule_data.get('delivery_count', 1),
             enabled=rule_data.get('enabled', True),
             description=rule_data.get('description'),
-            user_id=user_id
+            user_id=user_id,
+            account_id=rule_data.get('account_id'),
+            item_id=rule_data.get('item_id'),
         )
         return {"id": rule_id, "message": "发货规则创建成功"}
     except HTTPException:
