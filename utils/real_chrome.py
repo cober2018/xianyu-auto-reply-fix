@@ -89,6 +89,17 @@ def post(account: str, session, url: str, *, cookies: Dict[str, str], **kwargs):
     return session.post(url, **kwargs)
 
 
+async def _reopen(context):
+    """闲鱼页面被人关掉了，另开一个，不动别的页面。先禁掉通知和定位，免得弹窗。"""
+    page = await context.new_page()
+    cdp = await context.new_cdp_session(page)
+    for name in ("notifications", "geolocation"):
+        await cdp.send("Browser.setPermission", {"permission": {"name": name}, "setting": "denied", "origin": HOME})
+    await page.goto(f"{HOME}/im", wait_until="domcontentloaded")
+    await page.wait_for_timeout(5000)
+    return page
+
+
 async def _in_page(account: str, unb: Optional[str], script: str, args: list, timeout: float):
     """排队，然后在该账号已打开的闲鱼页面里执行脚本。返回结果和执行后的 Cookie。"""
     from playwright.async_api import Error, async_playwright
@@ -100,7 +111,7 @@ async def _in_page(account: str, unb: Optional[str], script: str, args: list, ti
             context = browser.contexts[0]
             page = next((p for p in context.pages if p.url.startswith(HOME)), None)
             if page is None:
-                raise aiohttp.ClientConnectionError("固定的 Chrome 里没有打开闲鱼页面")
+                page = await _reopen(context)
             before = {c["name"]: c["value"] for c in await context.cookies(HOME)}
             if before.get("unb") != unb:
                 raise aiohttp.ClientConnectionError("固定的 Chrome 里登录的不是这个账号")

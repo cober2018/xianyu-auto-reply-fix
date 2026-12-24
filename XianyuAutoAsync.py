@@ -7343,6 +7343,12 @@ class XianyuLive:
 
         self._create_tracked_task(_delayed_recovery_sync())
 
+    async def _alert_order_patrol_failed(self, error: Exception) -> None:
+        """巡检是漏单的兜底，查不成要让人知道（同一账号 2 小时最多一条）。"""
+        await self._send_ops_alert(
+            'order_patrol_failed',
+            f"⚠️ 订单巡检没查成，漏掉的订单暂时发现不了\n账号: {self.cookie_id}\n原因: {self._safe_str(error)}")
+
     async def _recover_recent_missing_orders(self, max_orders: int = 10) -> int:
         from db_manager import db_manager
         from utils.order_history_sync import OrderHistoryPageFetcher, OrderHistorySyncError, normalize_order_history_status
@@ -7427,8 +7433,10 @@ class XianyuLive:
                 )
             else:
                 logger.warning(f"【{self.cookie_id}】近期订单巡检失败: {self._safe_str(recent_sync_error)}")
+            await self._alert_order_patrol_failed(recent_sync_error)
         except Exception as recent_error:
             logger.warning(f"【{self.cookie_id}】近期订单巡检失败: {self._safe_str(recent_error)}")
+            await self._alert_order_patrol_failed(recent_error)
         finally:
             await history_fetcher.close()
 
@@ -20357,7 +20365,8 @@ class XianyuLive:
 
             if not result.get("success"):
                 logger.error(f"获取第 {page_number} 页失败: {result}")
-                break
+                # 没读到不等于没有商品，不能当成 0 件返回
+                return {"success": False, "error": result.get("error") or f"第 {page_number} 页没有读到", "items": all_items}
 
             current_items = result.get("items", [])
             if not current_items:
