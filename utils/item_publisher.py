@@ -18,6 +18,8 @@ from utils.product_sku import build_sku_payload_fields, normalize_sku_config
 DEFAULT_PUBLISH_QUANTITY = 999
 PUBLISH_QUANTITY_MAX = 9999
 PREFERRED_CATEGORY_IDS = ("50023914",)
+# 可以指定的固定类目，编号取自网页发布页
+FIXED_CATEGORIES = {"电子资料": {"catId": "50023914", "catName": "电子资料", "channelCatId": "202036301"}}
 PUBLISH_SENSITIVE_REPLACEMENTS = (("直通", "系统进阶"),)
 
 
@@ -463,7 +465,12 @@ class ItemPublisher:
         category_hint: Optional[str] = None,
         sku_config: Optional[Dict[str, Any]] = None,
         quantity: int = DEFAULT_PUBLISH_QUANTITY,
+        fixed_category: Optional[str] = None,
+        exact: bool = False,
     ) -> Dict[str, Any]:
+        """exact：文案一字不改，提交前逐项核对，和给定的不一致就不发。"""
+        if fixed_category and fixed_category not in FIXED_CATEGORIES:
+            raise ValueError(f"没有这个固定类目: {fixed_category}")
         if delivery_choice not in self.ALLOWED_DELIVERY_CHOICES:
             raise ValueError("不支持的运费方式")
 
@@ -488,8 +495,8 @@ class ItemPublisher:
 
         raw_title = str(title or "").strip()
         raw_desc = str(description or title or "").strip()
-        publish_title = sanitize_publish_text(raw_title)
-        publish_desc = sanitize_publish_text(raw_desc)
+        publish_title = raw_title if exact else sanitize_publish_text(raw_title)
+        publish_desc = raw_desc if exact else sanitize_publish_text(raw_desc)
         if publish_title != raw_title or publish_desc != raw_desc:
             logger.info(f"【{self.cookie_id}】发布文案已替换敏感词")
         publish_quantity = normalize_publish_quantity(quantity)
@@ -502,7 +509,10 @@ class ItemPublisher:
         if not self.is_success_response(channel_res):
             raise RuntimeError(f"获取发布类目失败: {self.extract_error_message(channel_res)}")
 
-        category_result = self._validate_category_recommendation(channel_res)
+        if fixed_category:
+            category_result = self._use_fixed_category(channel_res, fixed_category)
+        else:
+            category_result = self._validate_category_recommendation(channel_res)
         category_debug = self._build_category_debug(channel_res, category_hint=category_hint)
 
         location = await self.get_default_location()
@@ -523,6 +533,10 @@ class ItemPublisher:
             quantity=publish_quantity,
         )
 
+        if exact:
+            self._check_before_submit(publish_data, raw_title, raw_desc, len(images), current_price,
+                                      normalized_sku_config, delivery_choice, fixed_category)
+
         publish_res = await self._post_mtop(
             api_name="mtop.idle.pc.idleitem.publish",
             version="1.0",
@@ -542,6 +556,35 @@ class ItemPublisher:
                 )
             }
         return publish_res
+
+    @staticmethod
+    def _use_fixed_category(channel_res: Dict[str, Any], name: str) -> Dict[str, str]:
+        """不管闲鱼推荐了什么，都选定这个类目；其他卡片不动。"""
+        fixed = FIXED_CATEGORIES[name]
+        data = channel_res.setdefault("data", {})
+        cards = [c for c in data.get("cardList") or [] if (c.get("cardData") or {}).get("propertyName") != "分类"]
+        data["cardList"] = [{"cardData": {"propertyId": "-10000", "propertyName": "分类",
+                                          "valuesList": [{**fixed, "isClicked": "1"}]}}, *cards]
+        return dict(fixed)
+
+    @staticmethod
+    def _check_before_submit(payload, title, description, image_count, price, sku_config, delivery_choice, category):
+        def skus(rows):
+            return [(tuple(r["values"]), str(round(float(r["price"]) * 100)), int(r["quantity"])) for r in rows]
+
+        text = payload["itemTextDTO"]
+        wrong = [name for name, same in (
+            ("标题", text["title"] == title),
+            ("正文", text["desc"] == description),
+            ("图片", len(payload["imageInfoDOList"]) == image_count and all(i["url"] for i in payload["imageInfoDOList"])),
+            ("类目", not category or payload["itemCatDTO"]["catName"] == category),
+            ("运费", delivery_choice != "无需邮寄" or payload["itemPostFeeDTO"].get("templateId") == "0"),
+            ("规格、价格和库存", [(tuple(p["valueText"] for p in r["propertyList"]), r["priceInCent"], r["quantity"])
+                          for r in payload["itemSkuList"]] == skus(sku_config["items"]) if sku_config
+             else payload["itemPriceDTO"].get("priceInCent") == str(round(float(price or 0) * 100))),
+        ) if not same]
+        if wrong:
+            raise ValueError(f"提交前核对不一致，没有发布: {'、'.join(wrong)}")
 
     async def get_publish_capabilities(self) -> Dict[str, Any]:
         """获取当前账号的网页端发布能力，官方页面据此决定是否展示规格库存。"""
@@ -621,32 +664,36 @@ class ItemPublisher:
         normalized_bytes, width, height = self._normalize_image(image_bytes)
         safe_filename = self._normalize_filename(filename)
 
-        form_data = aiohttp.FormData()
-        form_data.add_field(
-            "file",
-            normalized_bytes,
-            filename=safe_filename,
-            content_type="image/jpeg",
-        )
+        if real_chrome.has_profile(self.cookie_id):
+            response_text = await real_chrome.upload_image(
+                self.cookie_id, self.cookies.get("unb"), normalized_bytes, safe_filename)
+        else:
+            form_data = aiohttp.FormData()
+            form_data.add_field(
+                "file",
+                normalized_bytes,
+                filename=safe_filename,
+                content_type="image/jpeg",
+            )
 
-        headers = self._build_headers()
-        headers.pop("content-type", None)
-        headers["accept"] = "*/*"
-        params = {
-            "floderId": "0",
-            "appkey": "xy_chat",
-            "_input_charset": "utf-8",
-        }
+            headers = self._build_headers()
+            headers.pop("content-type", None)
+            headers["accept"] = "*/*"
+            params = {
+                "floderId": "0",
+                "appkey": "xy_chat",
+                "_input_charset": "utf-8",
+            }
 
-        async with self.session.post(
-            "https://stream-upload.goofish.com/api/upload.api",
-            params=params,
-            data=form_data,
-            headers=headers,
-            **self._build_request_kwargs(),
-        ) as response:
-            self._update_cookies_from_response(response)
-            response_text = await response.text()
+            async with self.session.post(
+                "https://stream-upload.goofish.com/api/upload.api",
+                params=params,
+                data=form_data,
+                headers=headers,
+                **self._build_request_kwargs(),
+            ) as response:
+                self._update_cookies_from_response(response)
+                response_text = await response.text()
 
         try:
             payload = json.loads(response_text)

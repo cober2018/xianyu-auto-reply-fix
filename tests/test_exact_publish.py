@@ -1,0 +1,105 @@
+"""上架：图片走 Chrome、类目固定、文案不改、提交前核对。"""
+import asyncio
+import base64
+import io
+import json
+
+import aiohttp
+import pytest
+from PIL import Image
+
+from utils import real_chrome
+from utils.item_publisher import ItemPublisher
+
+SPECS = {"enabled": True, "properties": [{"name": "版本", "type": "custom", "values": [{"value": "样本"}, {"value": "全套"}]}],
+         "items": [{"values": ["样本"], "price": 0.01, "quantity": 999}, {"values": ["全套"], "price": 39.9, "quantity": 5}]}
+
+
+def png():
+    out = io.BytesIO()
+    Image.new("RGB", (40, 40)).save(out, "PNG")
+    return {"base64": base64.b64encode(out.getvalue()).decode(), "filename": "a.png"}
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path):
+    monkeypatch.setattr(real_chrome, "_ROOT", str(tmp_path))
+    (tmp_path / "browser_data" / "login_a1").mkdir(parents=True)
+    calls = []
+
+    async def upload(account, unb, content, filename):
+        calls.append(("upload", account))
+        return json.dumps({"object": {"url": "https://img.example/a.jpg", "pix": "40x40"}})
+
+    async def post(self, api_name, payload, **kwargs):
+        calls.append((api_name, payload))
+        if "recommend" in api_name:  # 闲鱼什么类目都没推荐
+            return {"ret": ["SUCCESS::ok"], "data": {"categoryPredictResult": {}, "cardList": []}}
+        if "poi" in api_name:
+            return {"ret": ["SUCCESS::ok"], "data": {"commonAddresses": [{"poi": "x"}]}}
+        return {"ret": ["SUCCESS::ok"], "data": {"supportSkuOrInventory": True, "itemId": "1"}}
+
+    monkeypatch.setattr(real_chrome, "upload_image", upload)
+    monkeypatch.setattr(ItemPublisher, "_post_mtop", post)
+
+    def go(**kwargs):
+        args = dict(title="直通标题", description="直通正文\n第二行", images=[png(), png()], current_price=None,
+                    original_price=None, delivery_choice="无需邮寄", post_price=None, can_self_pickup=False,
+                    sku_config=SPECS, fixed_category="电子资料", exact=True)
+
+        async def main():
+            async with ItemPublisher("unb=1; _m_h5_tk=t_1", "a1") as p:
+                return await p.publish_item(**{**args, **kwargs})
+        asyncio.run(main())
+        return calls
+    go.calls = calls
+    return go
+
+
+def submitted(calls):
+    return [p for name, p in calls if name.endswith("idleitem.publish")]
+
+
+def test_everything_given_is_submitted_unchanged(run):
+    calls = run()
+    [sent] = submitted(calls)
+    assert [c for c in calls if c[0] == "upload"] == [("upload", "a1")] * 2
+    assert sent["itemTextDTO"]["title"] == "直通标题" and sent["itemTextDTO"]["desc"] == "直通正文\n第二行"
+    assert sent["itemCatDTO"]["catName"] == "电子资料" and sent["itemLabelExtList"][0]["text"] == "电子资料"
+    assert [(s["priceInCent"], s["quantity"]) for s in sent["itemSkuList"]] == [("1", 999), ("3990", 5)]
+
+
+def test_mismatch_is_never_submitted(run, monkeypatch):
+    build = ItemPublisher._build_publish_payload
+
+    def changed(self, **kwargs):
+        payload = build(self, **kwargs)
+        payload["itemSkuList"][1]["priceInCent"] = "399"
+        return payload
+    monkeypatch.setattr(ItemPublisher, "_build_publish_payload", changed)
+    with pytest.raises(ValueError, match="价格"):
+        run()
+    assert submitted(run.calls) == []
+
+
+def test_old_way_still_replaces_words_and_needs_a_category(run):
+    with pytest.raises(ValueError, match="类目不完整"):
+        run(exact=False, fixed_category=None)
+    calls = run(exact=False)
+    assert submitted(calls)[0]["itemTextDTO"]["title"] == "系统进阶标题"
+
+
+def test_unknown_fixed_category_is_refused(run):
+    with pytest.raises(ValueError, match="固定类目"):
+        run(fixed_category="不存在")
+
+
+def test_upload_stops_on_verification(monkeypatch):
+    async def in_page(*args):
+        return "<html>punish</html>", []
+    monkeypatch.setattr(real_chrome, "_in_page", in_page)
+    monkeypatch.setattr(real_chrome, "_paused_until", {})
+    with pytest.raises(aiohttp.ClientConnectionError, match="验证"):
+        asyncio.run(real_chrome.upload_image("a1", "1", b"x", "a.jpg"))
+    with pytest.raises(aiohttp.ClientConnectionError):
+        real_chrome._check_paused("a1")

@@ -6,6 +6,7 @@ Chrome 由 tools/real_browser_login.py 打开，这里只连接，不关闭它�
 同一个账号的所有访问在这里排队：一次一个，中间留间隔；闲鱼要求验证时全部停下，等用户处理。
 """
 import asyncio
+import base64
 import json
 import os
 import random
@@ -24,6 +25,13 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CALL = """async ([api, v, data, extra]) => {
   try { return await window.lib.mtop.request({api, v, data, type: 'POST', dataType: 'json', timeout: 20000, ...extra}); }
   catch (e) { return {ret: (e && e.ret) || ['FAIL_BROWSER::' + ((e && e.message) || e)], data: (e && e.data) || {}}; }
+}"""
+_UPLOAD = """async ([b64, name]) => {
+  const body = new FormData();
+  body.append('file', new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], {type: 'image/jpeg'}), name);
+  const r = await fetch('https://stream-upload.goofish.com/api/upload.api?floderId=0&appkey=fleamarket&_input_charset=utf-8',
+    {method: 'POST', body, credentials: 'include', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+  return await r.text();
 }"""
 
 
@@ -81,6 +89,38 @@ def post(account: str, session, url: str, *, cookies: Dict[str, str], **kwargs):
     return session.post(url, **kwargs)
 
 
+async def _in_page(account: str, unb: Optional[str], script: str, args: list, timeout: float):
+    """排队，然后在该账号已打开的闲鱼页面里执行脚本。返回结果和执行后的 Cookie。"""
+    from playwright.async_api import Error, async_playwright
+
+    await wait_turn(account)
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.connect_over_cdp(debug_url(account), timeout=10000)
+            context = browser.contexts[0]
+            page = next((p for p in context.pages if p.url.startswith(HOME)), None)
+            if page is None:
+                raise aiohttp.ClientConnectionError("固定的 Chrome 里没有打开闲鱼页面")
+            before = {c["name"]: c["value"] for c in await context.cookies(HOME)}
+            if before.get("unb") != unb:
+                raise aiohttp.ClientConnectionError("固定的 Chrome 里登录的不是这个账号")
+            result = await asyncio.wait_for(page.evaluate(script, args), timeout)
+            after = await context.cookies(HOME)
+            await browser.close()  # 只断开连接
+            return result, after
+    except Error as e:
+        raise aiohttp.ClientConnectionError(f"固定的 Chrome 连不上: {type(e).__name__}") from e
+
+
+async def upload_image(account: str, unb: Optional[str], content: bytes, filename: str) -> str:
+    """由真实 Chrome 上传商品图片，和在发布页里选图片走同一个地址。返回原始响应文字。"""
+    text, _ = await _in_page(account, unb, _UPLOAD, [base64.b64encode(content).decode(), filename], 60)
+    if _VERIFY.search(text):
+        _paused_until[account] = time.time() + VERIFY_PAUSE_SECONDS
+        raise aiohttp.ClientConnectionError("闲鱼要求验证，图片没有上传，请先在固定的 Chrome 里处理")
+    return text
+
+
 class ChromePost:
     """用法同 aiohttp 的 session.post(...)：async with 得到带 status / headers / json() / text() 的响应。"""
 
@@ -93,30 +133,14 @@ class ChromePost:
         self._result: Optional[Dict[str, Any]] = None
 
     async def __aenter__(self):
-        from playwright.async_api import Error, async_playwright
-
-        await wait_turn(self.account)
-        try:
-            async with async_playwright() as pw:
-                browser = await pw.chromium.connect_over_cdp(debug_url(self.account), timeout=10000)
-                context = browser.contexts[0]
-                page = next((p for p in context.pages if p.url.startswith(HOME)), None)
-                if page is None:
-                    raise aiohttp.ClientConnectionError("固定的 Chrome 里没有打开闲鱼页面")
-                before = {c["name"]: c["value"] for c in await context.cookies(HOME)}
-                if before.get("unb") != self._login.get("unb"):
-                    raise aiohttp.ClientConnectionError("固定的 Chrome 里登录的不是这个账号")
-                self._result = await asyncio.wait_for(
-                    page.evaluate(_CALL, [self.api, self.version, self.data, self.extra]), 25)
-                for c in await context.cookies(HOME):
-                    if self._login.get(c["name"]) != c["value"]:
-                        self.headers.add("Set-Cookie", f"{c['name']}={c['value']}; Domain={c['domain']}; Path={c['path']}")
-                        self.cookies[c["name"]] = c["value"]
-                await browser.close()  # 只断开连接
-                if _VERIFY.search(json.dumps((self._result or {}).get("ret") or "", ensure_ascii=False)):
-                    _paused_until[self.account] = time.time() + VERIFY_PAUSE_SECONDS
-        except Error as e:
-            raise aiohttp.ClientConnectionError(f"固定的 Chrome 连不上: {type(e).__name__}") from e
+        self._result, after = await _in_page(
+            self.account, self._login.get("unb"), _CALL, [self.api, self.version, self.data, self.extra], 25)
+        for c in after:
+            if self._login.get(c["name"]) != c["value"]:
+                self.headers.add("Set-Cookie", f"{c['name']}={c['value']}; Domain={c['domain']}; Path={c['path']}")
+                self.cookies[c["name"]] = c["value"]
+        if _VERIFY.search(json.dumps((self._result or {}).get("ret") or "", ensure_ascii=False)):
+            _paused_until[self.account] = time.time() + VERIFY_PAUSE_SECONDS
         return self
 
     async def __aexit__(self, *exc):
