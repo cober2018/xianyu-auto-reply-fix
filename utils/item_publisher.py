@@ -467,8 +467,13 @@ class ItemPublisher:
         quantity: int = DEFAULT_PUBLISH_QUANTITY,
         fixed_category: Optional[str] = None,
         exact: bool = False,
+        item_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """exact：文案一字不改，提交前逐项核对，和给定的不一致就不发。"""
+        """exact：和网页发布页提交的内容一致，文案一字不改，提交前逐项核对，和给定的不一致就不发。
+        item_id：改这件在售商品，图文、规格、价格、库存整套换成给定的。
+        """
+        if item_id and not exact:
+            raise ValueError("改商品只支持精确模式")
         if fixed_category and fixed_category not in FIXED_CATEGORIES:
             raise ValueError(f"没有这个固定类目: {fixed_category}")
         if delivery_choice not in self.ALLOWED_DELIVERY_CHOICES:
@@ -495,8 +500,14 @@ class ItemPublisher:
 
         raw_title = str(title or "").strip()
         raw_desc = str(description or title or "").strip()
-        publish_title = raw_title if exact else sanitize_publish_text(raw_title)
-        publish_desc = raw_desc if exact else sanitize_publish_text(raw_desc)
+        if exact:
+            # 网页只有一个文字框：第一行就是标题，整段同时当标题和正文提交
+            if raw_desc.split("\n")[0].strip() != raw_title:
+                raise ValueError("正文第一行要和标题一样")
+            publish_title = publish_desc = raw_desc
+        else:
+            publish_title = sanitize_publish_text(raw_title)
+            publish_desc = sanitize_publish_text(raw_desc)
         if publish_title != raw_title or publish_desc != raw_desc:
             logger.info(f"【{self.cookie_id}】发布文案已替换敏感词")
         publish_quantity = normalize_publish_quantity(quantity)
@@ -534,11 +545,16 @@ class ItemPublisher:
         )
 
         if exact:
-            self._check_before_submit(publish_data, raw_title, raw_desc, len(images), current_price,
+            for index, image in enumerate(publish_data["imageInfoDOList"]):
+                image["major"] = index == 0
+            publish_data["userRightsProtocols"] = []
+            if item_id:
+                publish_data["itemId"] = str(item_id)
+            self._check_before_submit(publish_data, raw_desc, raw_desc, len(images), current_price,
                                       normalized_sku_config, delivery_choice, fixed_category)
 
         publish_res = await self._post_mtop(
-            api_name="mtop.idle.pc.idleitem.publish",
+            api_name="mtop.idle.pc.idleitem.edit" if item_id else "mtop.idle.pc.idleitem.publish",
             version="1.0",
             payload=publish_data,
             spm_cnt="a21ybx.publish.0.0",

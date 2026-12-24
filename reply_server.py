@@ -9945,6 +9945,7 @@ class ProductSinglePublishRequest(BaseModel):
     quantity: Optional[int] = 999
     fixed_category: Optional[str] = None
     exact: bool = False
+    item_id: Optional[str] = None  # 写了就是改这件在售商品
 
 
 def _parse_optional_non_negative_float(value: Any, field_label: str) -> Optional[float]:
@@ -10222,6 +10223,7 @@ async def _publish_product_to_account(
     quantity: int = 999,
     fixed_category: Optional[str] = None,
     exact: bool = False,
+    item_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     from utils.item_publisher import ItemPublisher
 
@@ -10293,9 +10295,10 @@ async def _publish_product_to_account(
                 quantity=quantity,
                 fixed_category=fixed_category,
                 exact=exact,
+                item_id=item_id,
             )
             latest_cookies_str = publisher.cookies_str
-            published_item_id = publisher.extract_published_item_id(publish_result)
+            published_item_id = item_id or publisher.extract_published_item_id(publish_result)
 
             if not publisher.is_success_response(publish_result):
                 error_message = publisher.extract_error_message(publish_result)
@@ -10617,6 +10620,7 @@ async def publish_product_json(
         quantity=data.get('quantity') or 999,
         fixed_category=request.fixed_category,
         exact=request.exact,
+        item_id=request.item_id,
     )
 
 

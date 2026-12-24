@@ -43,7 +43,7 @@ def run(monkeypatch, tmp_path):
     monkeypatch.setattr(ItemPublisher, "_post_mtop", post)
 
     def go(**kwargs):
-        args = dict(title="直通标题", description="直通正文\n第二行", images=[png(), png()], current_price=None,
+        args = dict(title="直通标题", description="直通标题\n第二行", images=[png(), png()], current_price=None,
                     original_price=None, delivery_choice="无需邮寄", post_price=None, can_self_pickup=False,
                     sku_config=SPECS, fixed_category="电子资料", exact=True)
 
@@ -64,7 +64,9 @@ def test_everything_given_is_submitted_unchanged(run):
     calls = run()
     [sent] = submitted(calls)
     assert [c for c in calls if c[0] == "upload"] == [("upload", "a1")] * 2
-    assert sent["itemTextDTO"]["title"] == "直通标题" and sent["itemTextDTO"]["desc"] == "直通正文\n第二行"
+    whole = "直通标题\n第二行"
+    assert sent["itemTextDTO"] == {"title": whole, "desc": whole, "titleDescSeparate": False}
+    assert [i["major"] for i in sent["imageInfoDOList"]] == [True, False] and "itemId" not in sent
     assert sent["itemCatDTO"]["catName"] == "电子资料" and sent["itemLabelExtList"][0]["text"] == "电子资料"
     assert [(s["priceInCent"], s["quantity"]) for s in sent["itemSkuList"]] == [("1", 999), ("3990", 5)]
 
@@ -103,3 +105,16 @@ def test_upload_stops_on_verification(monkeypatch):
         asyncio.run(real_chrome.upload_image("a1", "1", b"x", "a.jpg"))
     with pytest.raises(aiohttp.ClientConnectionError):
         real_chrome._check_paused("a1")
+
+
+def test_editing_sends_the_same_content_with_the_item_id(run):
+    calls = run(item_id="100")
+    assert submitted(calls) == []
+    [sent] = [p for name, p in calls if name.endswith("idleitem.edit")]
+    assert sent["itemId"] == "100" and len(sent["itemSkuList"]) == 2
+
+
+def test_first_line_must_be_the_title(run):
+    with pytest.raises(ValueError, match="第一行"):
+        run(title="别的标题")
+    assert submitted(run.calls) == []
