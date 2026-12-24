@@ -63,7 +63,7 @@ async def main():
             print("Chrome 没打开")
             return 1
         ctx = browser.contexts[0]
-        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        page = next((p for p in ctx.pages if p.url.startswith(HOME)), None) or await ctx.new_page()
         ok = await logged_in(page)
         if not ok:
             await ctx.clear_cookies(name="unb")

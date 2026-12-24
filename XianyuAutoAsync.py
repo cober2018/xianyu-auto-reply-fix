@@ -16968,7 +16968,7 @@ class XianyuLive:
                 logger.info(f"【{self.cookie_id}】已设置 {len(cookies)} 个Cookie到浏览器")
 
             # 创建页面
-            page = context.pages[0] if use_login_profile and context.pages else await context.new_page()
+            page = next((p for p in context.pages if use_login_profile and p.url.startswith(real_chrome.HOME)), None) or await context.new_page()
 
             # 等待页面准备
             await asyncio.sleep(0.1)
