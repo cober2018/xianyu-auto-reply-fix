@@ -181,3 +181,25 @@ def test_after_publish_only_the_list_is_read(monkeypatch):
     monkeypatch.setattr(reply_server.db_manager, "get_item_info", lambda *args: None)
     asyncio.run(reply_server._sync_items_after_publish("a1", "unb=1", "9"))
     assert asked == [False, False]
+
+
+def test_product_details_are_read_one_by_one_with_a_gap(monkeypatch):
+    import XianyuAutoAsync as xa
+    x = xa.XianyuLive.__new__(xa.XianyuLive)
+    steps = []
+
+    async def fetch(item_id, force_refresh=False):
+        steps.append(item_id)
+        return "详情"
+
+    async def save(item_id, text):
+        return True
+
+    async def sleep(seconds):
+        steps.append(seconds)
+
+    x.fetch_item_detail_from_api, x.save_item_detail_only = fetch, save
+    monkeypatch.setattr(xa.asyncio, "sleep", sleep)
+    items = [{"item_id": i, "item_title": i} for i in "甲乙"]
+    assert asyncio.run(x._fetch_item_details(items)) == 2
+    assert steps == ["甲", 8, "乙", 8]

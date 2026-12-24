@@ -11589,8 +11589,8 @@ class XianyuLive:
 
             # 从配置获取并发数量和延迟时间
             auto_fetch_config = config.get('ITEM_DETAIL', {}).get('auto_fetch', {})
-            max_concurrent = auto_fetch_config.get('max_concurrent', 3)
-            retry_delay = auto_fetch_config.get('retry_delay', 0.5)
+            max_concurrent = auto_fetch_config.get('max_concurrent', 1)
+            retry_delay = auto_fetch_config.get('retry_delay', 8)
 
             # 限制并发数量，避免对API服务器造成压力
             semaphore = asyncio.Semaphore(max_concurrent)
@@ -11618,13 +11618,16 @@ class XianyuLive:
                         else:
                             logger.warning(f"❌ 未能获取商品详情: {item_id} - {item_title}")
 
-                        # 添加延迟，避免请求过于频繁
-                        await asyncio.sleep(retry_delay)
                         return 0
 
                     except Exception as e:
                         logger.error(f"获取单个商品详情异常: {item_info.get('item_id', 'unknown')}, 错误: {self._safe_str(e)}")
                         return 0
+
+                    finally:
+                        # 成功失败都要隔一会儿再读下一件；只有一件时不用等
+                        if len(items_need_detail) > 1:
+                            await asyncio.sleep(retry_delay)
 
             # 并发获取所有商品详情
             tasks = [fetch_single_item_detail(item_info) for item_info in items_need_detail]
